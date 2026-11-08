@@ -1,0 +1,11 @@
+# 登录态与运行产物：cookies.json 里是真实凭据，绝不入库
+data/
+*.log
+*.err
+
+# 依赖
+node_modules/
+
+# 系统垃圾
+.DS_Store
+Thumbs.db

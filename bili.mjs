@@ -1,0 +1,489 @@
+#!/usr/bin/env node
+// dsh-bilibili — 啸春给的自留地：让管家能自己逛 B 站。
+// 匿名可看：搜索 / 视频详情 / 热门 / 排行 / 评论 / UP 主投稿 / 在线人数
+// 登录后可看：首页推荐、关注动态、观看历史、稍后再看、字幕、高清播放地址
+//
+// 用法: node bili.mjs <command> [args]
+//   login [--timeout 180]      生成登录二维码（SVG 自动打开），扫码后保存 cookie
+//   me                         当前登录状态
+//   search <关键词> [--type video|all] [--page N]
+//   info <bvid|av号>           视频详情
+//   hot [--n 20]               热门
+//   rank [--rid 0]             排行榜
+//   comments <bvid|av号> [--n 20]
+//   up <mid> [--n 20]          UP 主投稿列表
+//   feed [--n 20]              首页推荐（登录）
+//   dynamic [--n 20]           关注动态（登录）
+//   history [--n 20]           观看历史（登录）
+//   subtitle <bvid>            字幕文本（登录）
+//   playurl <bvid> [--qn 80]   播放地址
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import crypto from 'node:crypto';
+import { createRequire } from 'node:module';
+import { execFile } from 'node:child_process';
+
+const require = createRequire(import.meta.url);
+const qrcode = require('./vendor/qrcode.js');
+
+const ROOT = path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, '$1');
+const DATA = path.join(ROOT, 'data');
+const COOKIE_FILE = path.join(DATA, 'cookies.json');
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+fs.mkdirSync(DATA, { recursive: true });
+
+// ---------- cookie store ----------
+function loadCookies() {
+  try {
+    const j = JSON.parse(fs.readFileSync(COOKIE_FILE, 'utf8'));
+    return { ...(j.cookies || {}), __meta: j };
+  } catch { return {}; }
+}
+function saveCookies(cookies, meta = {}) {
+  const clean = {};
+  for (const [k, v] of Object.entries(cookies)) if (!k.startsWith('__')) clean[k] = v;
+  const prev = (() => { try { return JSON.parse(fs.readFileSync(COOKIE_FILE, 'utf8')); } catch { return {}; } })();
+  fs.writeFileSync(COOKIE_FILE, JSON.stringify({ ...prev, ...meta, cookies: { ...(prev.cookies || {}), ...clean }, savedAt: new Date().toISOString() }, null, 2), 'utf8');
+}
+function cookieHeader(cookies) {
+  return Object.entries(cookies).filter(([k]) => !k.startsWith('__')).map(([k, v]) => `${k}=${v}`).join('; ');
+}
+
+// ---------- wbi signing ----------
+const MIXIN_TAB = [46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52];
+let wbiCache = { at: 0, mixin: null };
+
+async function getMixinKey(headers) {
+  if (wbiCache.mixin && Date.now() - wbiCache.at < 3600_000) return wbiCache.mixin;
+  const j = await api('https://api.bilibili.com/x/web-interface/nav', {}, headers);
+  const img = j?.data?.wbi_img?.img_url || '', sub = j?.data?.wbi_img?.sub_url || '';
+  const pick = (u) => u.slice(u.lastIndexOf('/') + 1).split('.')[0];
+  const raw = pick(img) + pick(sub);
+  const mixin = MIXIN_TAB.map((n) => raw[n]).join('').slice(0, 32);
+  wbiCache = { at: Date.now(), mixin };
+  return mixin;
+}
+
+function md5(s) { return crypto.createHash('md5').update(s).digest('hex'); }
+
+async function signWbi(url, params, headers) {
+  const mixin = await getMixinKey(headers);
+  const all = { ...params, wts: Math.round(Date.now() / 1000) };
+  const query = Object.keys(all).sort()
+    .map((k) => {
+      const v = String(all[k]).replace(/[!'()*]/g, '');
+      return `${encodeURIComponent(k)}=${encodeURIComponent(v)}`;
+    }).join('&');
+  return `${url}?${query}&w_rid=${md5(query + mixin)}`;
+}
+
+// ---------- http ----------
+async function api(url, opts = {}, extraHeaders = {}) {
+  const cookies = loadCookies();
+  const headers = {
+    'User-Agent': UA,
+    'Referer': 'https://www.bilibili.com/',
+    'Accept': 'application/json, text/plain, */*',
+    'Accept-Language': 'zh-CN,zh;q=0.9',
+    'Cookie': cookieHeader(cookies),
+    ...extraHeaders,
+    ...(opts.headers || {}),
+  };
+  const r = await fetch(url, { ...opts, headers, redirect: 'manual' });
+  const text = await r.text();
+  try { return JSON.parse(text); } catch { return { code: -1, message: `non-json(${r.status})`, raw: text.slice(0, 200) }; }
+}
+
+// ---------- formatting ----------
+const pad = (s, n) => { s = String(s); return s.length >= n ? s.slice(0, n) : s + ' '.repeat(n - s.length); };
+const dur = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+const wan = (n) => n >= 10000 ? (n / 10000).toFixed(1) + '万' : String(n ?? 0);
+const day = (t) => new Date(t * 1000).toISOString().slice(0, 10);
+
+function printVideoList(list, title) {
+console.log(`# ${title}`);
+let i = 0;
+for (const v of list) {
+const t = (v.title ?? '').replace(/<[^>]+>/g, '').trim();
+const bvid = v.bvid ?? v.bv_id ?? '';
+if (!t) continue;                       // 广告卡/直播卡没有标题，跳过
+const owner = v.owner?.name ?? v.author ?? v.up_name ?? '?';
+const views = v.stat?.view ?? v.play ?? 0;
+const d = v.duration ?? 0;
+const pub = v.pubdate ?? v.created ?? v.pub_date ?? 0;
+  const dlabel = typeof d === 'number' ? dur(d) : String(d).replace(/^0:/, '').slice(0, 7);
+    const plabel = pub ? day(pub) : '----------';
+    i++;
+    console.log(`${String(i).padStart(3)}. ${pad(bvid || '—', 14)} ${pad(wan(views), 7)} ${pad(dlabel, 6)} ${plabel}  ${owner}  |  ${t.slice(0, 70)}`);
+  }
+}
+
+function printArticleList(list, title) {
+  console.log(`# ${title}`);
+  let i = 0;
+  for (const a of list) {
+    const t = String(a.title ?? '').replace(/<[^>]+>/g, '').trim();
+    if (!t) continue;
+    const id = a.id ?? a.aid ?? '';
+    const author = a.author ?? a.name ?? '?';
+    const views = a.view ?? a.stat?.view ?? 0;
+    const likes = a.like ?? a.stat?.like ?? 0;
+    const pub = a.pub_time ?? a.pubdate ?? a.pub_time_text ?? 0;
+    const plabel = typeof pub === 'number' && pub ? day(pub) : String(pub || '----------').slice(0, 10);
+    i++;
+    console.log(`${String(i).padStart(3)}. cv${pad(id, 12)} ${pad(wan(views), 7)}阅读 ${pad(wan(likes), 6)}赞 ${plabel}  ${author}  |  ${t.slice(0, 60)}`);
+  }
+}
+
+// ---------- commands ----------
+async function cmdMe() {
+  const j = await api('https://api.bilibili.com/x/web-interface/nav');
+  const d = j.data || {};
+  if (!d.isLogin) { console.log('未登录（匿名模式）'); console.log('cookie keys: ' + (Object.keys(loadCookies()).filter((k) => !k.startsWith('__')).join(',') || 'none')); return; }
+  console.log(`已登录: ${d.uname} (mid ${d.mid}) 等级 ${d.level_info?.current_level ?? d.level} 硬币 ${d.money} 会员 ${d.vipStatus}`);
+}
+
+async function ensureBuvid() {
+  const c = loadCookies();
+  if (c.buvid3 && c.buvid4) return c;
+  const j = await api('https://api.bilibili.com/x/frontend/finger/spi');
+  if (j.code !== 0) return c;
+  const merged = { ...c, buvid3: j.data.b_3, buvid4: j.data.b_4 };
+  saveCookies({ buvid3: j.data.b_3, buvid4: j.data.b_4 });
+  return merged;
+}
+
+function qrSvg(url, file) {
+  const qr = qrcode(0, 'M');
+  qr.addData(url); qr.make();
+  const n = qr.getModuleCount(), s = 8, m = 4 * s, size = n * s + m * 2;
+  let rects = '';
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) rects += `<rect x="${m + c * s}" y="${m + r * s}" width="${s}" height="${s}"/>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}"><rect width="100%" height="100%" fill="#fff"/><g fill="#000">${rects}</g></svg>`;
+  if (file) fs.writeFileSync(file, svg, 'utf8');
+  return svg;
+}
+
+// 本地登录页：浏览器直接渲染；二维码从 /qr.svg 动态拉，换码会自动刷新
+function serveLoginPage(port = 8777) {
+  const state = { svg: '', status: '准备中', url: '', version: 1, bornAt: Date.now() };
+  const page = () => `<!doctype html><meta charset="utf-8"><title>七七登录</title>
+<body style="margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;font-family:system-ui,'Microsoft YaHei';background:#fafafa;color:#222">
+<div style="background:#fff;padding:18px;border-radius:14px;box-shadow:0 6px 28px rgba(0,0,0,.12)"><img id="qr" src="/qr.svg?v=1" width="300" height="300" alt="二维码"></div>
+<p style="font-size:20px;margin:22px 0 4px">手机 B 站扫上面这张码，然后点确认</p>
+<p style="font-size:15px;color:#888">状态：<b id="s">${state.status}</b> · 码版本 <span id="v">1</span></p>
+<p style="font-size:13px;color:#bbb;max-width:560px;text-align:center">如果一会没反应，按 Ctrl+F5 刷新本页再看</p>
+<script>
+let ver=1;
+async function tick(){try{const r=await fetch('/state',{cache:'no-store'});const j=await r.json();
+ document.getElementById('s').textContent=j.status;
+ if(j.version!==ver){ver=j.version;document.getElementById('qr').src='/qr.svg?v='+ver;document.getElementById('v').textContent=ver;}
+}catch(e){} }
+setInterval(tick,1500);
+</script></body>`;
+
+  const server = http.createServer((req, res) => {
+    const u = req.url.split('?')[0];
+    if (u === '/state') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end(JSON.stringify({ status: state.status, version: state.version }));
+    }
+    if (u === '/qr.svg') {
+      res.writeHead(200, { 'Content-Type': 'image/svg+xml; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end(state.svg);
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(page());
+  });
+  server.listen(port, '127.0.0.1');
+  return { state, server };
+}
+
+async function cmdLogin(argv) {
+  const timeout = Number(argOf(argv, '--timeout', 300));
+  const port = Number(argOf(argv, '--port', 8777));
+  await ensureBuvid();
+  const gen = await api('https://passport.bilibili.com/x/passport-login/web/qrcode/generate?source=main-fe-site-header');
+  if (gen.code !== 0) { console.log('生成二维码失败: ' + gen.message); return; }
+  let { url, qrcode_key } = gen.data;
+  const { state, server } = serveLoginPage(port);
+  state.svg = qrSvg(url, path.join(DATA, 'login-qr.svg'));
+  state.url = url;
+  console.log(`二维码页: http://127.0.0.1:${port}/`);
+  execFile('cmd', ['/c', 'start', '', `http://127.0.0.1:${port}/`], () => {});
+  const until = Date.now() + timeout * 1000;
+  let last = -1;
+  while (Date.now() < until) {
+    // 关键：poll 的 cookie 在 Set-Cookie 响应头里，不在 data.url 的 query 上。两边都抓。
+    let p = {}, setCookie = [];
+    try {
+      const r = await fetch(`https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=${qrcode_key}&source=main-fe-site-header`, {
+        headers: { 'User-Agent': UA, 'Referer': 'https://www.bilibili.com/' },
+        redirect: 'manual',
+      });
+      setCookie = typeof r.headers.getSetCookie === 'function' ? r.headers.getSetCookie() : [r.headers.get('set-cookie') || ''];
+      p = await r.json().catch(() => ({}));
+    } catch (e) { console.log('poll err ' + e.message); }
+    const code = p?.data?.code;
+    if (code !== last) {
+      const label = { 86101: '等待扫码', 86090: '已扫码，等手机点确认', 86038: '二维码过期了', 0: '登录成功' }[code] ?? `状态 ${code}`;
+      state.status = label;
+      console.log(`[${new Date().toTimeString().slice(0, 8)}] ${label}`);
+      last = code;
+    }
+    if (code === 0) {
+      const pick = {};
+      const addPair = (k, v) => { if (k && v) { try { pick[k] = decodeURIComponent(v); } catch { pick[k] = v; } } };
+      for (const sc of setCookie) {
+        for (const part of String(sc).split(/,(?=[^;,]+=)/)) {
+          const m = part.match(/^\s*([^=;]+)=([^;]*)/);
+          if (m) addPair(m[1].trim(), m[2]);
+        }
+      }
+      let fromUrl = [];
+      if (p?.data?.url) {
+        try {
+          const q = new URL(p.data.url).searchParams;
+          for (const k of ['SESSDATA', 'bili_jct', 'DedeUserID', 'DedeUserID__ckMd5', 'sid', 'refresh_token']) {
+            const v = q.get(k); if (v) { addPair(k, v); fromUrl.push(k); }
+          }
+        } catch { }
+      }
+      console.log('cookie 来源: set-cookie=' + setCookie.length + ' 条, url参数=' + (fromUrl.join('|') || '无'));
+      saveCookies(pick, { loginAt: new Date().toISOString() });
+      state.status = '登录成功';
+      console.log('已保存 cookie: ' + Object.keys(pick).join(', '));
+      await cmdMe();
+      setTimeout(() => server.close(), 3000);
+      return;
+    }
+    if (code === 86038) {
+      const g2 = await api('https://passport.bilibili.com/x/passport-login/web/qrcode/generate?source=main-fe-site-header');
+      if (g2.code === 0) {
+        qrcode_key = g2.data.qrcode_key;
+        url = g2.data.url;
+        state.svg = qrSvg(url, null);
+        state.url = url;
+        state.version++;
+        state.status = '换了新码，请扫页面上的新码';
+        console.log('二维码过期，已换新码 v' + state.version);
+        last = -1;
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+      continue;
+    }
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+  state.status = '超时'; server.close();
+  console.log('超时，未完成登录');
+}
+
+async function cmdSearch(argv) {
+  const kw = argv._[0];
+  if (!kw) return console.log('需要关键词');
+  const type = argOf(argv, '--type', 'video');
+  const page = Number(argOf(argv, '--page', 1));
+  if (type === 'article') {
+    const j = await api(await signWbi('https://api.bilibili.com/x/web-interface/wbi/search/type', { search_type: 'article', keyword: kw, page }));
+    if (j.code !== 0) return console.log('失败: ' + j.message + ' (code ' + j.code + ')');
+    printArticleList(j.data.result || [], `专栏搜索「${kw}」第 ${page} 页 (共 ${j.data.numResults} 条)`);
+    return;
+  }
+  if (type === 'user') {
+    const j = await api(await signWbi('https://api.bilibili.com/x/web-interface/wbi/search/type', { search_type: 'bili_user', keyword: kw, page }));
+    if (j.code !== 0) return console.log('失败: ' + j.message + ' (code ' + j.code + ')');
+    for (const u of (j.data.result || []).slice(0, Number(argOf(argv, '--n', 20)))) {
+      console.log(`${u.uname}  [mid ${u.mid}]  ${wan(u.fans)}粉  ${u.videos ?? 0}作`);
+    }
+    return;
+  }
+  if (type === 'all') {
+    const j = await api(await signWbi('https://api.bilibili.com/x/web-interface/wbi/search/all/v2', { keyword: kw, page }));
+    if (j.code !== 0) return console.log('失败: ' + j.message);
+    for (const grp of (j.data.result || [])) {
+      if (['video', 'media_bangumi', 'bili_user', 'article'].includes(grp.result_type) && grp.data?.length) {
+        console.log(`## ${grp.result_type}`);
+        grp.data.slice(0, 6).forEach((v) => console.log('  ' + (v.title ?? v.uname ?? v.name ?? '').replace(/<[^>]+>/g, '').slice(0, 80) + (v.bvid ? `  [${v.bvid}]` : '') + (v.mid ? `  [mid ${v.mid}]` : '')));
+      }
+    }
+    return;
+  }
+  const j = await api(await signWbi('https://api.bilibili.com/x/web-interface/wbi/search/type', { search_type: 'video', keyword: kw, page }));
+  if (j.code !== 0) return console.log('失败: ' + j.message);
+  const list = (j.data.result || []).map((v) => ({ ...v, bvid: v.bvid, owner: { name: v.author }, stat: { view: v.play }, duration: v.duration, pubdate: v.pubdate }));
+  const n = Number(argOf(argv, '--n', 20));
+  printVideoList(list.slice(0, n), `搜索「${kw}」第 ${page} 页 (共 ${j.data.numResults} 条)`);
+}
+
+async function cmdArticle(argv) {
+  const raw = argv._[0] || '';
+  const m = String(raw).match(/(?:cv|read\/cv)?(\d{5,})/i);
+  if (!m) return console.log('需要专栏 id（cv 号）或链接');
+  const id = m[1];
+  const j = await api(`https://api.bilibili.com/x/article/view?id=${id}`);
+  if (j.code !== 0) return console.log('失败: ' + j.message + ' (code ' + j.code + ')');
+  const d = j.data || {};
+  console.log(d.title || '(无标题)');
+  console.log(`作者 ${d.author?.name ?? '?'}  发布 ${d.publish_time ? day(d.publish_time) : '?'}  阅读 ${wan(d.stats?.view)}  赞 ${wan(d.stats?.like)}  专栏 cv${id}`);
+  console.log('---');
+  const text = String(d.content ?? '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|h\d|li|tr)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  const max = Number(argOf(argv, '--chars', 6000));
+  console.log(text.length > max ? text.slice(0, max) + `\n…（全文 ${text.length} 字，已截断）` : text);
+}
+
+async function resolveAid(bvidOrAv) {
+  if (/^av\d+$/i.test(bvidOrAv)) return Number(bvidOrAv.slice(2));
+  const j = await api(`https://api.bilibili.com/x/web-interface/view?bvid=${bvidOrAv}`);
+  return j?.data?.aid;
+}
+
+async function cmdInfo(argv) {
+  const id = argv._[0];
+  const j = await api(`https://api.bilibili.com/x/web-interface/view?bvid=${id}`);
+  if (j.code !== 0) return console.log('失败: ' + j.message);
+  const d = j.data;
+  console.log(`${d.title}`);
+  console.log(`bvid ${d.bvid} | av${d.aid} | ${d.owner.name} (mid ${d.owner.mid}) | 分区 ${d.tname} | ${dur(d.duration)} | ${day(d.pubdate)}`);
+  console.log(`播放 ${wan(d.stat.view)} 弹幕 ${wan(d.stat.danmaku)} 点赞 ${wan(d.stat.like)} 投币 ${wan(d.stat.coin)} 收藏 ${wan(d.stat.favorite)} 评论 ${wan(d.stat.reply)} 分享 ${wan(d.stat.share)}`);
+  console.log(`cid ${d.cid} | 分P ${d.videos} | 简介: ${(d.desc || '').replace(/\s+/g, ' ').slice(0, 300)}`);
+  const tags = await api(`https://api.bilibili.com/x/tag/archive/tags?bvid=${d.bvid}`);
+  if (tags.code === 0 && tags.data?.length) console.log('标签: ' + tags.data.map((t) => t.tag_name).join(' / '));
+}
+
+async function cmdHot(argv) {
+  const n = Number(argOf(argv, '--n', 20));
+  const j = await api(`https://api.bilibili.com/x/web-interface/popular?ps=${Math.min(n, 50)}&pn=1`);
+  if (j.code !== 0) return console.log('失败: ' + j.message);
+  printVideoList(j.data.list, '热门');
+}
+
+async function cmdRank(argv) {
+  const rid = argOf(argv, '--rid', '0');
+  const j = await api(`https://api.bilibili.com/x/web-interface/ranking/v2?rid=${rid}&type=all`);
+  if (j.code !== 0) return console.log('失败: ' + j.message);
+  printVideoList(j.data.list.slice(0, 30), `排行榜 rid=${rid}`);
+}
+
+async function cmdComments(argv) {
+  const id = argv._[0];
+  const n = Number(argOf(argv, '--n', 20));
+  const aid = await resolveAid(id);
+  if (!aid) return console.log('取不到 aid');
+  const j = await api(`https://api.bilibili.com/x/v2/reply?type=1&oid=${aid}&pn=1&ps=${Math.min(n, 49)}&sort=1`);
+  if (j.code !== 0) return console.log('失败: ' + j.message);
+  console.log(`# 评论 (共 ${j.data.page?.count ?? '?'} 条)`);
+  for (const r of (j.data.replies || [])) {
+    console.log(`- ${r.member.uname} (赞 ${r.like}) ${new Date(r.ctime * 1000).toISOString().slice(0, 16)}: ${r.content.message.replace(/\s+/g, ' ').slice(0, 160)}`);
+  }
+}
+
+async function cmdUp(argv) {
+  const mid = argv._[0];
+  const n = Number(argOf(argv, '--n', 20));
+  const j = await api(await signWbi('https://api.bilibili.com/x/space/wbi/arc/search', { mid, ps: Math.min(n, 50), pn: 1, order: 'pubdate' }));
+  if (j.code !== 0) return console.log('失败: ' + j.message);
+  const card = j.data?.card;
+  if (card) console.log(`# ${card.name} (mid ${card.mid}) 粉丝 ${wan(card.fans)}`);
+  printVideoList(j.data?.list?.vlist || [], '投稿（最新优先）');
+}
+
+async function cmdFeed(argv) {
+  const n = Number(argOf(argv, '--n', 20));
+  const c = await ensureBuvid();
+  const j = await api(await signWbi('https://api.bilibili.com/x/web-interface/wbi/index/top/feed/rcmd', { ps: Math.min(n, 30), fresh_type: 3, feed_version: 'V8' }, { Cookie: cookieHeader(c) }));
+  if (j.code !== 0) return console.log('失败: ' + j.message);
+  printVideoList(j.data?.item || [], '首页推荐');
+}
+
+async function cmdDynamic(argv) {
+  const n = Number(argOf(argv, '--n', 20));
+  const j = await api('https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/all?type=video&page=1');
+  if (j.code !== 0) return console.log('失败（需登录）: ' + j.message);
+  const items = (j.data?.items || []).slice(0, n);
+  console.log('# 关注动态');
+  for (const it of items) {
+    const m = it.modules || {};
+    const a = m.module_author || {};
+    const d = m.module_dynamic?.major?.archive || {};
+    console.log(`- ${a.name ?? '?'} ${new Date((a.pub_ts ?? 0) * 1000).toISOString().slice(0, 16)} | ${d.title ?? ''} ${d.bvid ? `[${d.bvid}]` : ''} ${d.desc ? '| ' + d.desc.slice(0, 60) : ''}`);
+  }
+}
+
+async function cmdHistory(argv) {
+  const n = Number(argOf(argv, '--n', 20));
+  const j = await api(`https://api.bilibili.com/x/web-interface/history/cursor?ps=${Math.min(n, 30)}&type=archive`);
+  if (j.code !== 0) return console.log('失败（需登录）: ' + j.message);
+  console.log('# 观看历史');
+  for (const h of (j.data?.list || [])) {
+    console.log(`- ${new Date(h.view_at * 1000).toISOString().slice(0, 16)} ${h.title} ${h.bvid ? `[${h.bvid}]` : ''} 进度 ${dur(h.progress)} / ${dur(h.duration)}`);
+  }
+}
+
+async function cmdSubtitle(argv) {
+  const id = argv._[0];
+  if (!id) return console.log('需要 bvid/av 号');
+  const v = await api(/^av\d+$/i.test(id) ? `https://api.bilibili.com/x/web-interface/view?aid=${id.slice(2)}` : `https://api.bilibili.com/x/web-interface/view?bvid=${id}`);
+  if (v.code !== 0) return console.log('失败: ' + v.message + ' (code ' + v.code + ')');
+  const { bvid, aid, cid } = v.data;
+  // 先走 wbi，失败再退回不带 wbi 的 player/v2（两条路都试，才看得出是接口改了还是没字幕）
+  let j = await api(await signWbi('https://api.bilibili.com/x/player/wbi/v2', { bvid, cid }));
+  if (j.code !== 0) j = await api(`https://api.bilibili.com/x/player/v2?bvid=${bvid}&cid=${cid}&aid=${aid ?? ''}`);
+  if (j.code !== 0) return console.log(`字幕接口失败: ${j.message} (code ${j.code})`);
+  const subs = j.data?.subtitle?.subtitles || [];
+  if (!subs.length) return console.log('该视频没有字幕轨（B 站 CC 字幕多数只有 UP 上传或 AI 字幕的才有；需要登录且视频开了字幕）');
+  console.log('字幕轨: ' + subs.map((s) => `${s.lan}(${s.lan_doc})`).join(' / '));
+  const url = subs[0].subtitle_url?.startsWith('//') ? 'https:' + subs[0].subtitle_url : subs[0].subtitle_url;
+  const body = await api(url);
+  const lines = body.body || [];
+  const max = Number(argOf(argv, '--chars', 8000));
+  let used = 0;
+  for (const line of lines) {
+    const row = `[${dur(Math.floor(line.from))}] ${line.content}`;
+    if (used + row.length > max) { console.log(`…（共 ${lines.length} 行，已截断）`); break; }
+    console.log(row);
+    used += row.length + 1;
+  }
+}
+
+async function cmdPlayurl(argv) {
+  const id = argv._[0];
+  const qn = argOf(argv, '--qn', '80');
+  const v = await api(`https://api.bilibili.com/x/web-interface/view?bvid=${id}`);
+  if (v.code !== 0) return console.log('失败: ' + v.message);
+  const j = await api(await signWbi('https://api.bilibili.com/x/player/wbi/playurl', { bvid: v.data.bvid, cid: v.data.cid, qn, fnval: 16, fourk: 1 }));
+  if (j.code !== 0) return console.log('失败: ' + j.message);
+  const d = j.data;
+  const vq = d.dash?.video || [];
+  console.log(`清晰度支持: ${(d.accept_quality || []).join(',')}`);
+  for (const s of vq.slice(0, 4)) console.log(`  qn=${s.id} ${s.width}x${s.height} ${Math.round(s.bandwidth / 1000)}kbps`);
+  if (vq[0]) console.log('示例地址: ' + vq[0].baseUrl.slice(0, 100) + '...');
+}
+
+function argOf(argv, name, dflt) {
+  const raw = Array.isArray(argv?.raw) ? argv.raw : argv;
+  const i = raw.indexOf(name);
+  if (i >= 0 && raw[i + 1] !== undefined && !String(raw[i + 1]).startsWith('--')) return raw[i + 1];
+  return dflt;
+}
+
+async function main() {
+  const raw = process.argv.slice(2);
+  const cmd = raw[0];
+  const rest = raw.slice(1);
+  const positional = rest.filter((a) => !a.startsWith('--'));
+  const argv = { raw, _: positional, indexOf: (x) => raw.indexOf(x) };
+  const table = { login: cmdLogin, me: cmdMe, search: cmdSearch, info: cmdInfo, hot: cmdHot, rank: cmdRank, comments: cmdComments, up: cmdUp, feed: cmdFeed, dynamic: cmdDynamic, history: cmdHistory, subtitle: cmdSubtitle, article: cmdArticle, playurl: cmdPlayurl };
+  const fn = table[cmd];
+  if (!fn) { console.log('commands: ' + Object.keys(table).join(', ')); process.exit(1); }
+  await fn({ ...argv, _: positional, indexOf: (x) => raw.indexOf(x) });
+}
+
+main().catch((e) => { console.error('ERR ' + e.message); process.exit(1); });

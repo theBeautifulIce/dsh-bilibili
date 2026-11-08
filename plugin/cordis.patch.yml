@@ -1,0 +1,11 @@
+# dsh-bilibili bundle patch —— 把一行 host 插件插入到列出本 bundle 的 profile。
+#
+# scriptPath 指向真正的抓取脚本（bili.mjs）。登录态与 cookie 由 bili.mjs login 扫码写入
+# <scriptPath 同级>/data/cookies.json，本插件只复用，不保存任何凭证。
+- insert:
+    - id: bilibili
+      name: dsh-bilibili
+      config:
+        enabled: true
+        scriptPath: 'D:\aboutAI\dsh-bilibili\bili.mjs'
+        timeoutMs: 45000

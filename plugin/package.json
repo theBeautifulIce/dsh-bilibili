@@ -1,0 +1,43 @@
+{
+  "name": "dsh-bilibili",
+  "version": "0.1.0",
+  "description": "让 DeepSeek Harness 的 agent 自己逛 B 站：搜视频、看详情、读评论、看首页推荐/热门榜/关注动态/观看历史。只读，不点赞不留言不发弹幕。",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "meta": {
+    "title": "B站只读浏览 (dsh-bilibili)",
+    "description": "给 agent 一双看 B 站的眼睛：搜索、视频详情、评论、首页推荐、热门/排行、关注动态、观看历史、UP 主投稿。全程只读——不点赞、不投币、不收藏、不转发、不留言、不发弹幕。"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib/api.js",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "bilibili",
+    "bili"
+  ],
+  "license": "MIT"
+}

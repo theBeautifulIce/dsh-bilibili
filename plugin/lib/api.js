@@ -1,0 +1,180 @@
+/**
+ * dsh-bilibili 的侧边栏（浏览器）接口。
+ *
+ * 只做一件事：把白名单里的只读命令转成一次 `bili.mjs` 子进程，把纯文本结果回给前端。
+ * 和模型工具走的是同一个脚本，所以界面上看到的和工具拿到的一定一致。
+ *
+ * 安全边界：
+ *   - 命令白名单（ALLOWED），不接受任意参数拼命令，只接受字符串数组；
+ *   - 只信任回环/同源请求（isTrustedRequest），挡掉跨站；
+ *   - 不提供任何写操作入口。
+ */
+import { spawn } from 'node:child_process'
+import { dirname } from 'node:path'
+
+export const API_PATH = '/dsh-bilibili/api'
+
+/** 前端可调用的只读命令。 */
+const ALLOWED = new Set(['search', 'info', 'comments', 'feed', 'dynamic', 'history', 'hot', 'rank', 'up', 'me', 'article', 'subtitle'])
+
+const MAX_ARGS = 10
+const ARG_PATTERN = /^[\w\u4e00-\u9fa5 ./:-]{1,120}$/u
+
+export function mountApi(webServer, options = {}) {
+  const script = options.script
+  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 45000
+  const log = typeof options.log === 'function' ? options.log : () => {}
+  return webServer.register({
+    kind: 'prefix',
+    path: API_PATH,
+    handler: (req, res) => {
+      handle(req, res, script, timeoutMs, log).catch((error) => {
+        log('warn', `侧边栏接口异常：${message(error)}`)
+        sendJson(res, 500, { ok: false, error: { code: 'internal', message: message(error) } })
+      })
+    },
+  })
+}
+
+async function handle(req, res, script, timeoutMs, log) {
+  if (!isTrustedRequest(req)) {
+    sendJson(res, 403, { ok: false, error: { code: 'forbidden', message: '请求来源不受信任' } })
+    return
+  }
+  if (req.method !== 'POST') {
+    res.writeHead(405, { allow: 'POST' })
+    res.end()
+    return
+  }
+  const body = await readJsonBody(req)
+  const args = Array.isArray(body?.args) ? body.args.map((item) => String(item)) : []
+  if (args.length === 0 || !ALLOWED.has(args[0])) {
+    sendJson(res, 400, { ok: false, error: { code: 'bad_command', message: `不支持的命令：${args[0] ?? '(空)'}` } })
+    return
+  }
+  if (args.length > MAX_ARGS) {
+    sendJson(res, 400, { ok: false, error: { code: 'too_many_args', message: '参数过多' } })
+    return
+  }
+  for (const arg of args) {
+    if (!ARG_PATTERN.test(arg)) {
+      sendJson(res, 400, { ok: false, error: { code: 'bad_arg', message: `参数不合法：${arg}` } })
+      return
+    }
+  }
+  const result = await runScript(script, args, timeoutMs)
+  const text = (result.out || '').trim()
+  if (result.code !== 0 && text === '') {
+    sendJson(res, 502, { ok: false, error: { code: 'script_failed', message: (result.err || '').trim() || `退出码 ${result.code}` } })
+    return
+  }
+  log('info', `api ${args[0]} ${result.code === 0 ? 'ok' : `partial(${result.code})`}`)
+  sendJson(res, 200, { ok: true, value: { text, code: result.code } })
+}
+
+/** 只认回环；自定义协议（dsh-app://）的页面 origin 不参与 host 比较。 */
+export function isTrustedRequest(req) {
+  const hostHeader = req.headers?.host
+  if (typeof hostHeader !== 'string' || hostHeader === '') return false
+  let host
+  try {
+    host = new URL(`http://${hostHeader}`)
+  } catch {
+    return false
+  }
+  const hostname = host.hostname.replace(/^\[|\]$/g, '')
+  const loopback = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1'
+  if (!loopback) return false
+  if (req.headers?.['sec-fetch-site'] === 'cross-site') return false
+  const origin = req.headers?.origin
+  if (typeof origin === 'string' && origin !== '') {
+    try {
+      const parsed = new URL(origin)
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        if (parsed.host !== hostHeader) return false
+      }
+    } catch {
+      return false
+    }
+  }
+  return true
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve) => {
+    let raw = ''
+    let size = 0
+    req.on('data', (chunk) => {
+      size += chunk.length
+      if (size > 64 * 1024) {
+        req.destroy()
+        resolve({})
+        return
+      }
+      raw += chunk
+    })
+    req.on('end', () => {
+      try {
+        resolve(raw === '' ? {} : JSON.parse(raw))
+      } catch {
+        resolve({})
+      }
+    })
+    req.on('error', () => resolve({}))
+  })
+}
+
+function sendJson(res, status, payload) {
+  try {
+    const body = JSON.stringify(payload)
+    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+    res.end(body)
+  } catch {
+    /* 连接可能已经关闭 */
+  }
+}
+
+function runScript(script, argv, timeoutMs) {
+  return new Promise((resolve) => {
+    let child
+    try {
+      child = spawn(process.execPath, [script, ...argv], {
+        cwd: dirname(script),
+        windowsHide: true,
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NO_PROXY: '*', no_proxy: '*' },
+      })
+    } catch (error) {
+      resolve({ code: -1, out: '', err: message(error) })
+      return
+    }
+    let out = ''
+    let err = ''
+    let done = false
+    const finish = (value) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      resolve(value)
+    }
+    const timer = setTimeout(() => {
+      try {
+        child.kill()
+      } catch {
+        /* 已退出 */
+      }
+      finish({ code: -1, out, err: `${err}\n超时（${Math.round(timeoutMs / 1000)}s）` })
+    }, timeoutMs)
+    timer.unref?.()
+    child.stdout?.setEncoding('utf8')
+    child.stderr?.setEncoding('utf8')
+    child.stdout?.on('data', (chunk) => { out += chunk })
+    child.stderr?.on('data', (chunk) => { err += chunk })
+    child.on('error', (error) => finish({ code: -1, out, err: `${err}\n${message(error)}` }))
+    child.on('close', (code) => finish({ code: code ?? -1, out, err }))
+  })
+}
+
+function message(error) {
+  if (error instanceof Error) return error.message
+  return String(error)
+}
