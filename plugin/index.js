@@ -12,6 +12,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { existsSync } from 'node:fs'
 import { mountApi, API_PATH } from './lib/api.js'
+import { appendActivity, buildRecord } from './lib/activity.js'
 
 export const name = 'dsh-bilibili'
 export const inject = ['tools']
@@ -216,21 +217,29 @@ export async function apply(ctx, config = {}) {
         },
       },
       async execute(args) {
+        const startedAt = Date.now()
         const planned = def.build(args ?? {})
         // 有些命令需要串两次（例如"详情 + 热评"）。
         const steps = Array.isArray(planned[0]) ? planned : [planned]
         const parts = []
+        let failed = ''
         for (const step of steps) {
           const result = await runScript(script, step, timeoutMs)
           const body = (result.out || '').trim()
           if (body !== '') parts.push(body)
           if (result.code !== 0) {
-            const why = (result.err || '').trim() || `退出码 ${result.code}`
-            parts.push(`（这一步失败：${why}）`)
+            failed = (result.err || '').trim() || `退出码 ${result.code}`
+            parts.push(`（这一步失败：${failed}）`)
             break
           }
         }
         const text = parts.join('\n\n').trim()
+        // 记一笔足迹：让主人能看见「我都看了些什么」（只写本机日志，不碰 B 站）。
+        try {
+          appendActivity(script, buildRecord(def.name, args ?? {}, text, Date.now() - startedAt, failed === '', failed))
+        } catch (error) {
+          log('warn', `记足迹失败：${messageOf(error)}`)
+        }
         return { text: text === '' ? '没有取得内容（可能是未登录或接口限流）。' : text }
       },
     }

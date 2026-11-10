@@ -1,0 +1,87 @@
+# dsh-bilibili 代码图谱
+
+> 维护约定：改完代码同步更新本图；同一仓库只留这一份。行号会随改动漂移，以文件为准。
+
+## 一句话
+
+给 DSH 的 agent 一双看 B 站的眼睛（只读），并把 agent 看过的记成「七七的足迹」给主人看。
+
+## 目录
+
+```
+bili.mjs                抓取与打印的唯一真相源（Node ESM，命令行可直接跑）
+probe.mjs               接口连通性探针
+vendor/qrcode.js        扫码登录用的二维码生成（Kazuhiko Arase, MIT）
+plugin/index.js         插件主体：注册 12 个只读工具 + 挂侧边栏接口 + 记足迹
+plugin/client.js        侧边栏面板（无构建，浏览器直跑）
+plugin/lib/api.js       HTTP 接口（命令白名单 + 回环校验）
+plugin/lib/activity.js  足迹模块（写读 jsonl + 解析 bili.mjs 输出）
+plugin/cordis.patch.yml bundle 注入补丁
+plugin/package.json     插件清单（files 必须列全 lib/*.js）
+test/activity.test.mjs  足迹解析/写读/接口自测
+test/tool.test.mjs      端到端：假 ctx 挂插件，真跑一次工具
+data/                   登录态 cookies.json + 足迹 activity.jsonl（gitignore）
+```
+
+## 两条入口，一条脚本
+
+```
+agent 工具调用 ─┐
+                ├─→ plugin/index.js ─→ spawn node bili.mjs ─→ stdout ─┐
+侧边栏面板 ─────┘        │                                             │
+                         ├─→ appendActivity() ─→ data/activity.jsonl    │
+                         └─→ mountApi() /dsh-bilibili/api ─────────────┘
+```
+
+- 工具与面板**共用同一个 `bili.mjs`**，所以两边看到的内容必然一致。
+- 面板的浏览**不入足迹**；只有 agent 的工具调用入账（埋点只在 `plugin/index.js` 的 `execute()` 里）。
+
+## 关键位置
+
+| 位置 | 作用 |
+| --- | --- |
+| `plugin/index.js:26` | `READONLY_TOOLS`：12 个工具，每个含 `parameters`（模型看得到的 schema）与 `build(args)`（拼 CLI 参数） |
+| `plugin/index.js:176` | `apply(ctx, config)`：注册工具、挂接口、装 effect 清理 |
+| `plugin/index.js:205-243` | 工具包装：`build → 串行 steps → runScript → 拼 parts → buildRecord → appendActivity` |
+| `plugin/index.js:295` | `runScript`：spawn `process.execPath` + `ELECTRON_RUN_AS_NODE=1` + `NO_PROXY=*` |
+| `plugin/lib/api.js:16` | `API_PATH = '/dsh-bilibili/api'`（prefix 路由） |
+| `plugin/lib/api.js:18` | `ACTIVITY_PATH = '/dsh-bilibili/api/activity'`（GET，读本机足迹） |
+| `plugin/lib/api.js:51` | `handleActivity`：回环校验 → limit 钳位 → `readActivity` |
+| `plugin/lib/api.js:79` | `handle`：POST + args 数组 + `ALLOWED` 白名单 + `ARG_PATTERN` 校验 |
+| `plugin/lib/api.js:116` | `isTrustedRequest`：只信回环；`sec-fetch-site: cross-site` 一律拒 |
+| `plugin/lib/activity.js:15` | `ACTIONS`：工具 → 人话动作（搜索/看详情/读评论…） |
+| `plugin/lib/activity.js:31` | `activityFile(scriptPath)` → `<脚本同级>/data/activity.jsonl` |
+| `plugin/lib/activity.js:35` | `appendActivity`：追加一行 JSON；超 4MB 滚动为 `.1` |
+| `plugin/lib/activity.js:49` | `readActivity`：倒序读，**最近的排最前**；坏行跳过 |
+| `plugin/lib/activity.js:75` | `summarize`：按 bili.mjs 的几种排版抽出 `{id,title}` 条目 |
+| `plugin/lib/activity.js:135` | `buildRecord`：拼一条足迹记录 |
+| `plugin/client.js:21` | `apiCandidates(path)`：origin / baseURI / `__DSH_TRANSPORT__.streamBaseUrl` 三处兜底 |
+| `plugin/client.js:46` | `call(args)`：POST `{args}` |
+| `plugin/client.js:67` | `callActivity(limit)`：GET 足迹 |
+| `plugin/client.js:149` | `TABS`：推荐/动态/历史/热门/排行/账号 + 「七七的足迹」 |
+| `plugin/client.js:198` | `ActivityView`：按天分组的时间线，条目带 B 站链接 |
+| `plugin/client.js:246` | `BiliPage`：面板主组件 |
+
+## bili.mjs 的排版（解析器认的就是这些）
+
+| 命令 | 输出形状 |
+| --- | --- |
+| `me` | `已登录: 名字 (mid 123) 等级 6 硬币 3631.7 会员 1` |
+| `hot/rank/feed/up/search(视频)` | `# 标题` + `  1. BV1xx  12.3万  33:34  2026-11-08  UP  |  标题` |
+| `search --type article` | `# 标题` + `  1. cv53684301  1.2万阅读  500赞  ...  作者  |  标题` |
+| `search --type user` | `名字  [mid 123]  10万粉  20作` |
+| `search --type all` | `## video` + `  标题  [BV1xx]` |
+| `info` | 首行标题，次行 `bvid BVxx \| av… \| UP (mid) \| 分区 … \| 时长 \| 日期` |
+| `article` | 首行标题，次行 `作者 … 专栏 cv123`，随后 `---` 与正文 |
+| `comments` | `# 评论 (共 N 条)` + `- 用户 (赞 n) 时间: 内容` |
+| `dynamic` | `# 关注动态` + `- 名称 时间 \| 标题 [BVxx] \| 简介` |
+| `history` | `# 观看历史` + `- 时间 标题 [BVxx] 进度 x / y` |
+| `subtitle` | `字幕轨: …` + 时间轴行 |
+
+## 约束（改代码前先看）
+
+- **只读**：不注册任何写操作工具；`ALLOWED` 只有读取类命令。
+- **安全**：接口只信回环/同源；参数走字符白名单；日志与足迹只落本机，`data/` 不入库。
+- **宿主不可读**：`D:\aboutAI\deepseekharness-desktop\resources\app.asar` 是 213MB 打包文件，看不到内部源码；只能靠插件公开 API 猜行为。
+- **前端无构建**：`plugin/client.js` 由宿主启动时组装成 bundle，**改完必须重启 DSH**。
+- **运行脚本要 `NO_PROXY=*`**，否则请求走系统代理失败。

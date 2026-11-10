@@ -6,14 +6,24 @@
 
 ```
 bili.mjs              实体都在这里：登录、抓取、打印（命令行可直接跑）
-plugin/index.js       插件主体：注册只读工具 + 挂侧边栏接口
+plugin/index.js       插件主体：注册只读工具 + 挂侧边栏接口 + 记足迹
 plugin/client.js      左侧边栏的「B站」图标和整页（无构建，浏览器直跑）
-plugin/lib/api.js     侧边栏接口 /dsh-bilibili/api（命令白名单 + 回环校验）
+plugin/lib/api.js     侧边栏接口 /dsh-bilibili/api（命令白名单 + 回环校验）与 /dsh-bilibili/api/activity（足迹）
+plugin/lib/activity.js  足迹模块：写读 activity.jsonl、解析 bili.mjs 输出
 plugin/cordis.patch.yml
 data/cookies.json     登录态（扫码后写入，插件只读复用）
+data/activity.jsonl   足迹日志（agent 看过什么；.gitignore，不入库）
 ```
 
 工具与侧边栏面板调用的是同一个 `bili.mjs`，所以两边看到的内容一定一致。
+
+## 七七的足迹（0.2.0 起）
+
+面板多了一个「七七的足迹」页签：agent 每调用一次只读工具，就往 `data/activity.jsonl` 追一条（时间、动作、目标、标题、条目、耗时）。主人打开面板就能看见「我都看了些什么」，条目带 B 站链接，可点开。
+
+- 只有 agent 的工具调用入账；主人在面板里自己点的浏览不算。
+- 只写本机文件，不碰账号，不入库；超过 4MB 自动滚动一份旧的。
+- 改插件要重启 DSH 才生效（服务端代码与前端 bundle 都是启动时装载）。
 
 ## 命令行
 

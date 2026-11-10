@@ -11,8 +11,11 @@
  */
 import { spawn } from 'node:child_process'
 import { dirname } from 'node:path'
+import { readActivity } from './activity.js'
 
 export const API_PATH = '/dsh-bilibili/api'
+/** 足迹接口：只读本机日志，给面板显示「七七的足迹」。 */
+export const ACTIVITY_PATH = `${API_PATH}/activity`
 
 /** 前端可调用的只读命令。 */
 const ALLOWED = new Set(['search', 'info', 'comments', 'feed', 'dynamic', 'history', 'hot', 'rank', 'up', 'me', 'article', 'subtitle'])
@@ -28,12 +31,49 @@ export function mountApi(webServer, options = {}) {
     kind: 'prefix',
     path: API_PATH,
     handler: (req, res) => {
+      const url = String(req?.url ?? '')
+      if (url.includes('/activity')) {
+        handleActivity(req, res, script, log).catch((error) => {
+          log('warn', `足迹接口异常：${message(error)}`)
+          sendJson(res, 500, { ok: false, error: { code: 'internal', message: message(error) } })
+        })
+        return
+      }
       handle(req, res, script, timeoutMs, log).catch((error) => {
         log('warn', `侧边栏接口异常：${message(error)}`)
         sendJson(res, 500, { ok: false, error: { code: 'internal', message: message(error) } })
       })
     },
   })
+}
+
+/** 足迹：读本机 activity.jsonl，不调 B 站。 */
+async function handleActivity(req, res, script, log) {
+  if (!isTrustedRequest(req)) {
+    sendJson(res, 403, { ok: false, error: { code: 'forbidden', message: '请求来源不受信任' } })
+    return
+  }
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { allow: 'GET' })
+    res.end()
+    return
+  }
+  const limit = clampLimit(req?.url)
+  const items = readActivity(script, limit)
+  log('info', `api activity ${items.length} 条`)
+  sendJson(res, 200, { ok: true, value: { items } })
+}
+
+function clampLimit(url) {
+  let raw = ''
+  try {
+    raw = new URL(String(url ?? ''), 'http://127.0.0.1').searchParams.get('limit') ?? ''
+  } catch {
+    raw = ''
+  }
+  const n = Number(raw)
+  if (!Number.isFinite(n) || n <= 0) return 80
+  return Math.min(200, Math.floor(n))
 }
 
 async function handle(req, res, script, timeoutMs, log) {

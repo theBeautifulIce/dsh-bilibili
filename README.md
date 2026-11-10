@@ -8,15 +8,31 @@
 bili.mjs              全部抓取逻辑（登录、搜索、详情、评论、feed、排行、历史），命令行可直接跑
 probe.mjs             接口连通性探针
 vendor/qrcode.js      扫码登录用的二维码生成库（Kazuhiko Arase, MIT）
-plugin/index.js       插件主体：注册只读工具 + 挂侧边栏接口
+plugin/index.js       插件主体：注册只读工具 + 挂侧边栏接口 + 记足迹
 plugin/client.js      左侧边栏「B站」图标与整页（无构建，浏览器直跑）
-plugin/lib/api.js     侧边栏接口 /dsh-bilibili/api（命令白名单 + 回环校验）
+plugin/lib/api.js     侧边栏接口 /dsh-bilibili/api（命令白名单 + 回环校验）与 /dsh-bilibili/api/activity（足迹）
+plugin/lib/activity.js  足迹：写读本机 activity.jsonl、把 bili.mjs 输出压成「看了什么」
 plugin/cordis.patch.yml  插件在 bundle 里的注入补丁
 plugin/README.md      插件安装与边界说明（详细）
-data/                 登录态 cookies.json 与扫码日志（.gitignore，不入库）
+test/activity.test.mjs  足迹解析/写读/接口自测（node test/activity.test.mjs）
+test/tool.test.mjs      端到端自测：假 ctx 挂插件，真跑一次工具看足迹落盘
+data/                 登录态 cookies.json 与运行产物 activity.jsonl（.gitignore，不入库）
 ```
 
 工具与侧边栏面板调用同一个 `bili.mjs`，两边看到的内容必然一致。
+
+## 七七的足迹
+
+主人能看见「我能看到什么」，也想看见「你都看了什么」。于是每次 agent 调用只读工具时，插件顺手把这一笔记到本机：
+
+```
+data/activity.jsonl     每行一条：时间、工具、动作、目标、标题、条目、耗时、成功与否
+```
+
+- 只有 **agent 的工具调用** 会入账；主人在面板里自己点的浏览不算（那不是「我看的」）。
+- 面板多一个「七七的足迹」页签，按天分组，条目带 B 站链接。
+- 只写本机文件，不碰 B 站账号，也不入库（`data/` 已 gitignore）。
+- 改完插件要**重启 DSH** 才会生效（服务端代码与前端 bundle 都是启动时装载的）。
 
 ## 命令行
 
