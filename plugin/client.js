@@ -80,6 +80,15 @@ window.__ModuleLoader__.load({
       throw lastError ?? new Error('足迹接口不可用')
     }
 
+    /** 词表接口没上线时给出人话：宿主侧路由是启动时加载的，得重启 DSH。 */
+    function wordsError(status, payload) {
+      if (status === 405 || status === 404) {
+        return '词表接口还没上线（' + status + '）。宿主侧的路由是 DSH 启动时加载的，重启 DSH 后就能用了。'
+      }
+      if (payload?.error?.message) return String(payload.error.message)
+      return '接口 ' + status
+    }
+
     /** 读弹幕过滤词表（本机文件，不调 B 站）。 */
     async function callWords() {
       let lastError
@@ -88,8 +97,7 @@ window.__ModuleLoader__.load({
           const response = await fetch(url, { method: 'GET', headers: { accept: 'application/json' } })
           const payload = await response.json().catch(() => ({}))
           if (payload && payload.ok === true) return payload.value ?? {}
-          if (payload?.error?.message) throw new Error(payload.error.message)
-          throw new Error(`接口 ${response.status}`)
+          throw new Error(wordsError(response.status, payload))
         } catch (error) {
           lastError = error
         }
@@ -109,8 +117,7 @@ window.__ModuleLoader__.load({
           })
           const payload = await response.json().catch(() => ({}))
           if (payload && payload.ok === true) return payload.value ?? {}
-          if (payload?.error?.message) throw new Error(payload.error.message)
-          throw new Error(`接口 ${response.status}`)
+          throw new Error(wordsError(response.status, payload))
         } catch (error) {
           lastError = error
         }
