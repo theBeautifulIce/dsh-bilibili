@@ -63,6 +63,15 @@
 - AI 总结接口：未签名 -403；wbi 签名后 code=0 但内容为空（账号级额度退化）→ **只能当加分项，不能当主路径**。
 - 字幕轨覆盖率 67.7%；含弹幕的内容覆盖 95.4%。
 
+### 上线验收（2026-11-16 17:36，DSH 重启后）
+
+- GUI 端口从 57895 变为 **63401**（重启会换端口，脚本里别写死）。
+- 侧边栏 API（新版白名单已含 danmaku/chapters）：
+  `POST http://127.0.0.1:63401/dsh-bilibili/api {"args":["danmaku","BV1FTW56MEUe","--n","3"]}` -> 200，1877 条弹幕，排版含「来源 弹幕（观众评论，非视频口播）」。
+- agent 工具层：`bili_danmaku` / `bili_subtitle` 都返回新排版；足迹自动记 `{tool:"bili_danmaku",action:"读弹幕",total:1877}`。
+- 前端 bundle 已换新：`GET /plugins/??dsh-bilibili/client.js&rev=<rev>` 返回的 18187 字节里含「看弹幕」按钮（`onClick: () => open('danmaku')`）。
+- **查前端 bundle 的办法**（不用开 GUI）：Electron 渲染进程走 `dsh-app://app/plugins/??<pkg>/client.js&rev=<rev>`，rev 是内容哈希；可以从 `C:\Users\ASUS\AppData\Roaming\@deepseek-ai\dsh-desktop\Code Cache\js\*` 里 grep 出最近一次 rev，再用上面那条 URL 取回来比对。
+
 ## 怎么验
 
 ```powershell
@@ -80,7 +89,6 @@ node bili.mjs danmaku BV1FTW56MEUe --n 20
 
 ## 还没做的
 
-- **重启 DSH 后**本轮改动才生效（13 个工具 + 面板「看弹幕」按钮）。重启会短暂断掉 QQ 通道；按守则，重启后一次性唤醒排在 **2 分钟后**。
 - 足迹目前只在工具调用时产生。如果主人想连「我读了面板里打开的内容」也算，那是另一个口径，得先跟他确认。
 - AI 总结（conclusion）接口目前拿不到内容（账号级额度退化），代码路径已就绪但没验证过成功形态。
 - 弹幕 protobuf 解析只覆盖了 `content` 与 `progress`；颜色/字号等字段没读。
