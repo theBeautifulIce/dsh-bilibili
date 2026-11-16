@@ -30,6 +30,8 @@ test/resolver.test.mjs  解析链自测（假 fetch，不联网）
 test/danmaku-filter.test.mjs 弹幕去噪自测（不联网）
 test/words.test.mjs    过滤词表自测（不联网）：存储层 + 插件侧 + /words 接口
 test/panel.test.mjs    面板自测（不联网）：React 替身渲染「过滤词表」页签
+test/panel-api.test.mjs 面板↔接口契约自测（不联网）：真 HTTP + 真路由 + 面板自己的 callWords/mutateWords
+live-accept.mjs      重启 DSH 后的一键验收脚本（打本机回环）
 data/                   登录态 cookies.json + 足迹 activity.jsonl（gitignore）
 ```
 

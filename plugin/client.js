@@ -712,7 +712,7 @@ window.__ModuleLoader__.load({
           key: PANEL_ID,
         }, BiliPage))
       },
-      __internals: { BiliPage, BiliIcon, PANEL_ID, call, callWords, mutateWords, WordsView },
+      __internals: { BiliPage, BiliIcon, PANEL_ID, call, callWords, mutateWords, packWords, WordsView },
     }
   },
 })

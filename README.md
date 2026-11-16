@@ -26,6 +26,8 @@ test/resolver.test.mjs  解析链自测（假 fetch，不联网）：防串台�
 test/danmaku-filter.test.mjs 弹幕去噪自测（不联网）：classify 判定、三档过滤、重复折叠、自定义词
 test/words.test.mjs    过滤词表自测（不联网）：存储层、插件侧读写、/words 接口
 test/panel.test.mjs    面板自测（不联网）：用 React 替身渲染「过滤词表」页签，验证增删改按钮都发出正确动作
+test/panel-api.test.mjs 面板↔接口契约自测（不联网）：真起 HTTP 服务器挂真路由，用面板自己的 callWords/mutateWords 去打
+live-accept.mjs      重启 DSH 后的一键验收脚本（打本机回环，验 /words 接口全部分支；旧代码时提示要重启）
 data/                 登录态 cookies.json 与运行产物 activity.jsonl（.gitignore，不入库）
 ```
 

@@ -153,7 +153,9 @@ data/danmaku-words.json   { version:2, updatedAt, custom:{hard,soft}, removed:{h
 ### 实测（2026-11-16）
 
 - `node bili.mjs words add 忠诚 --tier hard` → 我的词 +1；实跑 `node bili.mjs danmaku BV19uW76YE7B --n 5 --segments 2` 输出「原始 1031 条，过滤掉 466 条：我加的词20、…」——「我加的词」确实在统计里生效。
-- 六个测试 exit=0：danmaku-filter / words / panel / resolver / activity / tool。
+- 七个测试 exit=0：danmaku-filter / words / panel / panel-api / resolver / activity / tool。
+- `test/panel-api.test.mjs`（新）：真起 HTTP 服务器挂上真的 `plugin/lib/api.js` 路由，再用**面板自己的** `callWords` / `mutateWords` 去打它 —— 证明面板那侧的 fetch 形状跟接口那侧对得上（`packWords` 也导出到 `__internals` 供测试）。
+- `live-accept.mjs`（新）：重启 DSH 后的一键验收脚本（自动找 GUI 端口，验 /words 全部分支；端口上还是旧代码时提示「需要重启 DSH」并退出码 2）。
 - CLI 三个子命令都验过：add / remove / list，remove 对内置词＝屏蔽。
 
 ### 坑
@@ -169,6 +171,7 @@ node test/resolver.test.mjs         # 解析链（假 fetch，不联网）
 node test/danmaku-filter.test.mjs   # 弹幕去噪（不联网）
 node test/words.test.mjs            # 过滤词表：存储层 + 插件侧 + /words 接口 + /api 通道（不联网）
 node test/panel.test.mjs            # 面板词表页签冒烟（node:vm + React 替身，不联网）
+node test/panel-api.test.mjs        # 面板↔接口契约（真 HTTP + 真路由，不联网）
 node test/activity.test.mjs         # 足迹
 node test/tool.test.mjs             # 端到端（真联网跑一次搜索）
 node bili.mjs subtitle BV1FTW56MEUe --chars 500
