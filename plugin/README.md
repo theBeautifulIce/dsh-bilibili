@@ -55,6 +55,9 @@ data/activity.jsonl   足迹日志（agent 看过什么；.gitignore，不入库
 - 命令行：`node bili.mjs words list|add|remove|edit|reset`；agent 工具：`bili_danmaku_words`。
 
 这是插件唯一的写入口，只动本机文件，不碰 B 站账号。
+
+改完什么时候生效：`plugin/client.js`（面板）不用重启，bundle 按请求读盘；`plugin/index.js`（工具注册）和 `plugin/lib/api.js`（路由）是启动时加载的模块，改完要重启 DSH。
+
 ## 命令行
 
 ```
@@ -79,6 +82,6 @@ node D:\aboutAI\dsh-bilibili\bili.mjs danmaku BV1xx411c7mD --n 50 --filter stric
 
 ## 只读边界
 
-- 插件注册的工具与侧边栏接口都只暴露 GET 类读取命令（`search/info/comments/feed/dynamic/history/hot/rank/up/me/article/subtitle/danmaku/chapters`）；
+- 插件注册的工具与侧边栏接口暴露的读取命令：`search/info/comments/feed/dynamic/history/hot/rank/up/me/article/subtitle/danmaku/chapters`；另有 `words` 命令，只改本机词表文件，不碰 B 站；
 - 参数只接受字符串数组，且逐项做字符白名单校验，防命令注入；
 - 接口只信任回环/同源请求，挡掉跨站调用。

@@ -115,6 +115,9 @@ node D:\aboutAI\dsh-bilibili\bili.mjs words reset
 
 agent 也有工具 `bili_danmaku_words`（action: list/add/remove/edit/reset）。
 
+侧边栏面板改完立刻生效，不用重启 DSH（前端 bundle 按请求读盘）。
+但 `plugin/index.js`（工具注册）、`plugin/lib/api.js`（路由）这类宿主侧模块是启动时加载的，改完要重启 DSH 才生效。
+
 
 ## 命令行
 
@@ -137,8 +140,8 @@ node D:\aboutAI\dsh-bilibili\bili.mjs info BV1xx411c7mD
 
 ## 只读边界
 
-- 工具与侧边栏接口只暴露 GET 类读取命令：`search / info / comments / feed / dynamic / history / hot / rank / up / me / article / subtitle / danmaku / chapters`；
-- 唯一的写入口是本机的弹幕过滤词表（`/dsh-bilibili/api/words`），只改本机文件，不碰 B 站账号；
+- 工具与侧边栏接口暴露的读取命令：`search / info / comments / feed / dynamic / history / hot / rank / up / me / article / subtitle / danmaku / chapters`；
+- 唯一的写入口是本机的弹幕过滤词表（`/dsh-bilibili/api/words` 与 `words` 命令），只改本机文件，不碰 B 站账号；
 - 参数只接受字符串数组，逐项做字符白名单校验，防命令注入；
 - 接口只信任回环/同源请求，挡掉跨站调用；
 - 登录 cookie 只存在本机 `data/cookies.json`，不进仓库、不上报。

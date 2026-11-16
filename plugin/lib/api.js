@@ -1,8 +1,9 @@
 /**
  * dsh-bilibili 的侧边栏（浏览器）接口。
  *
- * 只做一件事：把白名单里的只读命令转成一次 `bili.mjs` 子进程，把纯文本结果回给前端。
+ * 主线只做一件事：把白名单里的命令转成一次 `bili.mjs` 子进程，把纯文本结果回给前端。
  * 和模型工具走的是同一个脚本，所以界面上看到的和工具拿到的一定一致。
+ * 另一条线是弹幕过滤词表：GET 读、POST 改，只碰本机 data/danmaku-words.json。
  *
  * 安全边界：
  *   - 命令白名单（ALLOWED），不接受任意参数拼命令，只接受字符串数组；
@@ -20,8 +21,8 @@ export const ACTIVITY_PATH = `${API_PATH}/activity`
 /** 弹幕过滤词表接口：GET 读，POST 改（add / remove / edit / reset）。 */
 export const WORDS_PATH = `${API_PATH}/words`
 
-/** 前端可调用的只读命令。 */
-const ALLOWED = new Set(['search', 'info', 'comments', 'feed', 'dynamic', 'history', 'hot', 'rank', 'up', 'me', 'article', 'subtitle', 'danmaku', 'chapters'])
+/** 前端可调用的命令。除 words 外都是只读命令；words 只改本机词表文件，不碰 B 站。 */
+export const ALLOWED = new Set(['search', 'info', 'comments', 'feed', 'dynamic', 'history', 'hot', 'rank', 'up', 'me', 'article', 'subtitle', 'danmaku', 'chapters', 'words'])
 
 const MAX_ARGS = 10
 const ARG_PATTERN = /^[\w\u4e00-\u9fa5 ./:-]{1,120}$/u

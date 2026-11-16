@@ -13,7 +13,7 @@ import {
   removeWord, replaceWord, resetWordsIn, wordsFileIn, writeWordsIn,
 } from '../danmaku-words.mjs'
 import { readWords, updateWords, wordsDir } from '../plugin/lib/words.js'
-import { mountApi } from '../plugin/lib/api.js'
+import { mountApi, ALLOWED } from '../plugin/lib/api.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..')
@@ -191,6 +191,8 @@ console.log('接口：')
   try {
     mountApi(fakeServer, { script, timeoutMs: 5000, log: () => {} })
     check('注册到 prefix 路由', registered?.kind === 'prefix' && registered?.path === '/dsh-bilibili/api', JSON.stringify(registered?.path))
+    check('白名单里有 words 命令', ALLOWED.has('words'), JSON.stringify([...ALLOWED]))
+    check('白名单里仍有只读命令', ALLOWED.has('danmaku') && ALLOWED.has('subtitle') && ALLOWED.has('chapters'))
 
     const getReply = await call('GET', '/dsh-bilibili/api/words')
     check('GET 词表 200', getReply.status === 200, String(getReply.status))
@@ -223,6 +225,60 @@ console.log('接口：')
     check('reset 后回到内置', JSON.parse(resetReply.body)?.value?.builtIn === true)
   } finally {
     rmSync(tmp, { recursive: true, force: true })
+  }
+}
+
+console.log('词表命令走 /api 通道：')
+{
+  let registered = null
+  const fakeServer = {
+    register(spec) {
+      registered = spec
+      return () => {}
+    },
+  }
+
+  function fakeReq(method, url, headers = {}, body = null) {
+    const listeners = {}
+    return {
+      method,
+      url,
+      headers: { host: '127.0.0.1:59612', ...headers },
+      on(event, fn) {
+        listeners[event] = fn
+        if (event === 'end' && body !== null) {
+          setTimeout(() => {
+            if (body !== '') listeners.data?.(Buffer.from(body))
+            listeners.end?.()
+          }, 0)
+        }
+        return this
+      },
+      destroy() {},
+    }
+  }
+
+  async function call(method, url, headers = {}, body = null) {
+    return await new Promise((resolvePromise) => {
+      const res = {
+        status: 0,
+        body: '',
+        writeHead(status) { this.status = status },
+        end(payload) { this.body = payload ?? ''; resolvePromise(this) },
+      }
+      registered.handler(fakeReq(method, url, headers, body), res)
+    })
+  }
+
+  try {
+    // 用真脚本，只跑只读的 words list（不写任何文件）。
+    mountApi(fakeServer, { script: join(REPO, 'bili.mjs'), timeoutMs: 20000, log: () => {} })
+    const reply = await call('POST', '/dsh-bilibili/api', { 'content-type': 'application/json' }, JSON.stringify({ args: ['words', 'list'] }))
+    check('words list 经 /api 通道 200', reply.status === 200, String(reply.status))
+    const payload = JSON.parse(reply.body)
+    check('words list 经 /api 通道回的是词表', String(payload?.value?.text ?? '').includes('硬噪音'), String(payload?.value?.text ?? '').slice(0, 120))
+  } finally {
+    /* 不删真 data 目录 */
   }
 }
 

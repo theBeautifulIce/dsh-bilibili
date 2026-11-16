@@ -59,7 +59,7 @@ agent 工具调用 ─┐
 | `plugin/lib/api.js:21` | `WORDS_PATH = '/dsh-bilibili/api/words'`（GET 读 / POST 改，本机词表） |
 | `plugin/lib/api.js:78` | `handleWords`：回环校验 → GET 读词表 / POST 改词表；非 POST 且非 GET → 405 |
 | `plugin/lib/api.js:61` | `handleActivity`：回环校验 → limit 钳位 → `readActivity` |
-| `plugin/lib/api.js:113` | `handle`：POST + args 数组 + `ALLOWED` 白名单（14 条只读命令）+ `ARG_PATTERN` 校验 |
+| `plugin/lib/api.js:113` | `handle`：POST + args 数组 + `ALLOWED` 白名单（15 条：14 条只读 + `words` 只改本机词表）+ `ARG_PATTERN` 校验 |
 | `plugin/lib/api.js:150` | `isTrustedRequest`：只信回环；`sec-fetch-site: cross-site` 一律拒 |
 | `plugin/lib/activity.js:15` | `ACTIONS`：工具 → 人话动作（搜索/看详情/读评论…） |
 | `plugin/lib/activity.js:32` | `activityFile(scriptPath)` → `<脚本同级>/data/activity.jsonl` |
@@ -99,10 +99,11 @@ agent 工具调用 ─┐
 
 ## 约束（改代码前先看）
 
-- **只读**：不注册任何写操作工具；`ALLOWED` 只有读取类命令。
+- **对 B 站只读**：不注册任何写 B 站的工具；`ALLOWED` 里除 `words` 外全是读取类命令，`words` 只改本机词表文件。
 - **安全**：接口只信回环/同源；参数走字符白名单；日志与足迹只落本机，`data/` 不入库。
-- **宿主不可读**：`D:\aboutAI\deepseekharness-desktop\resources\app.asar` 是 213MB 打包文件，看不到内部源码；只能靠插件公开 API 猜行为。
-- **前端无构建**：`plugin/client.js` 由宿主启动时组装成 bundle，**改完必须重启 DSH**。
+- **宿主可以自己解**：`D:\aboutAI\deepseekharness-desktop\resources\app.asar` 是 213MB 打包文件，但能自己解：头 16 字节，`headerSize = readUInt32LE(12)`，header JSON 在偏移 16，数据偏移 = 16 + headerSize + entry.offset，目录树在 `header.files` 递归（scoped 路径用 `/` 分隔）。已用它读过 `dsh/node_modules/@deepseek-ai/dsh-client-modules/lib/index.js`（前端 bundle rev 算法）和 `dsh-desktop-host/lib/index.js`。
+- **改代码分两种**：宿主侧（`plugin/index.js` 工具注册、`plugin/lib/api.js` 路由、`plugin/lib/words.js` 挂载）是启动时 import 的模块，**改完必须重启 DSH**；CLI 侧（`bili.mjs` / `danmaku-filter.mjs` / `danmaku-words.mjs`）每次 spawn 都读盘，改完立刻生效。热重载对 `link:` 软链的外部插件目录无效（`dsh-hmr` 只对 loader 认识的 module subtree 生效，profile 也没启用 hmr bundle）。
+- **前端 bundle 不用重启**：`GET /plugins/??dsh-bilibili/client.js&rev=<rev>` 是按请求读盘的。rev ＝ `sha1("plugin-artifact\0" + "<字节数>:<mtimeMs>" + "<字节数>:<ctimeMs>" + "<字节数>:<size>")` 的 hex 前 12 位；自己按 client.js 的 mtime/ctime/size 算最准（Code Cache 里 grep 到的 rev 是浏览器上次加载过的旧值，会 404）。
 - **运行脚本要 `NO_PROXY=*`**，否则请求走系统代理失败。
 - **字幕轨会串台**：`/x/player/v2` 会随机返回别的视频的字幕轨。只接受 id_str 与 `view.subtitle.list` 对得上的轨；列表为空时一条都不收（详见 `subtitle-research.md`）。
 - **弹幕不是口播**：弹幕是观众留言。解析链在 `--mode transcript` 下不允许拿弹幕兜底。

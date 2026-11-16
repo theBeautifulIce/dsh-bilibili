@@ -153,7 +153,7 @@ data/danmaku-words.json   { version:2, updatedAt, custom:{hard,soft}, removed:{h
 ### 实测（2026-11-16）
 
 - `node bili.mjs words add 忠诚 --tier hard` → 我的词 +1；实跑 `node bili.mjs danmaku BV19uW76YE7B --n 5 --segments 2` 输出「原始 1031 条，过滤掉 466 条：我加的词20、…」——「我加的词」确实在统计里生效。
-- 五个测试 exit=0：danmaku-filter / words / resolver / activity / tool。
+- 六个测试 exit=0：danmaku-filter / words / panel / resolver / activity / tool。
 - CLI 三个子命令都验过：add / remove / list，remove 对内置词＝屏蔽。
 
 ### 坑
@@ -167,9 +167,10 @@ data/danmaku-words.json   { version:2, updatedAt, custom:{hard,soft}, removed:{h
 cd D:\aboutAI\dsh-bilibili
 node test/resolver.test.mjs         # 解析链（假 fetch，不联网）
 node test/danmaku-filter.test.mjs   # 弹幕去噪（不联网）
-node test/words.test.mjs            # 过滤词表：存储层 + 插件侧 + /words 接口（不联网）
+node test/words.test.mjs            # 过滤词表：存储层 + 插件侧 + /words 接口 + /api 通道（不联网）
+node test/panel.test.mjs            # 面板词表页签冒烟（node:vm + React 替身，不联网）
 node test/activity.test.mjs         # 足迹
-node test/tool.test.mjs             # 端到端
+node test/tool.test.mjs             # 端到端（真联网跑一次搜索）
 node bili.mjs subtitle BV1FTW56MEUe --chars 500
 node bili.mjs danmaku BV19uW76YE7B --n 20 --segments 20
 node bili.mjs words list
@@ -193,9 +194,25 @@ Invoke-WebRequest 'http://127.0.0.1:<端口>/dsh-bilibili/api/words' -UseBasicPa
 Invoke-WebRequest 'http://127.0.0.1:<端口>/dsh-bilibili/api/words' -Method POST -ContentType 'application/json' -Body '{"action":"add","tier":"hard","word":"测试词"}' -UseBasicParsing
 # agent 工具（14 个，含 bili_danmaku_words）
 node test/tool.test.mjs
-# 前端 bundle 里确认有新页签（rev 从 Code Cache 里 grep）
+# 前端 bundle 里确认有新页签（rev 自己算，见下面「算 rev」；不用重启）
 Invoke-WebRequest 'http://127.0.0.1:<端口>/plugins/??dsh-bilibili/client.js&rev=<rev>' -UseBasicParsing
 ```
+
+### 算 rev（前端 bundle 的版本号）
+
+前端 bundle 按请求读盘，不用重启；rev 是 `plugin/client.js` 自己的 artifact 哈希：
+`rev = sha1("plugin-artifact\0" + "<字节数>:<mtimeMs>" + "<字节数>:<ctimeMs>" + "<字节数>:<size>")` 的 hex 前 12 位。
+在 Node 里按文件 mtime/ctime/size 算最准（Code Cache 里 grep 到的 rev 是浏览器上次加载过的旧值，会 404）。
+
+### 改代码要不要重启
+
+| 改哪儿 | 要重启吗 |
+| --- | --- |
+| `plugin/index.js`（工具注册）、`plugin/lib/api.js`（路由）、`plugin/lib/words.js` | **要**（启动时 import 的模块） |
+| `bili.mjs` / `danmaku-filter.mjs` / `danmaku-words.mjs` | 不要（每次 spawn 都读盘） |
+| `plugin/client.js`（前端面板） | 不要（bundle 按请求读盘） |
+
+热重载对 `link:` 软链的外部插件目录无效（`dsh-hmr` 只对 loader 认识的 module subtree 生效，profile 也没启用 hmr bundle）。
 
 ## 怎么验（旧）
 
