@@ -18,7 +18,7 @@
 
 `dsh.profile.bundles` 含 `dsh-bilibili`。所以**改这个仓库的文件就是改挂载源**，不需要重装。
 
-- 插件在宿主启动时装载（服务端代码 + 前端 bundle 都是），**改完要重启 DSH 才生效**。
+- 宿主侧模块（`plugin/index.js`、`plugin/lib/api.js`、`plugin/lib/words.js`）是**启动时 import 的，改完要重启 DSH 才生效**；前端 bundle（`plugin/client.js`）与 CLI（`bili.mjs` 等）每次请求/每次 spawn 都读盘，改完立刻生效。
 - 别手改 profile 的 package.json，别往 node_modules 建 junction，别在 DSH 运行时跑 `pnpm install`（2026-11-07 出过事故，见 README）。
 
 ## 本轮做完了什么（2026-11-10 13:22 起）
@@ -185,7 +185,18 @@ node bili.mjs words list
 Get-NetTCPConnection -State Listen | Where-Object { $_.OwningProcess -in (Get-Process 'DeepSeek Harness' -ErrorAction SilentlyContinue).Id }
 ```
 
-然后：
+或者直接跑仓库里的一键验收脚本（自动找端口，打完会把自己加的临时词删掉）：
+
+```powershell
+cd D:\aboutAI\dsh-bilibili
+node live-accept.mjs          # 自动找 DSH 的 GUI 端口
+node live-accept.mjs 65155    # 或指定端口
+```
+
+它验的东西：`GET /words` 200 且 `ok=true`、POST add 200、POST 空词 400 `bad_word`、非法 action 400 `bad_action`、非 GET/POST 405、跨站 403、非回环 Host 403、`POST /dsh-bilibili/api {"args":["words","list"]}` 200。
+端口上还是旧代码时它会直接告诉你「需要重启 DSH」并退出码 2。
+
+手动来也行：
 
 ```powershell
 # 读词表
@@ -271,7 +282,7 @@ Invoke-WebRequest 'http://127.0.0.1:<端口>/plugins/??dsh-bilibili/client.js&re
 - 跑脚本必须 `NO_PROXY=*`；`runScript` 里已经带了。
 - `data/` 已 gitignore：cookies.json（真凭据）和 activity.jsonl 都不会入库。
 - 面板链接用 `target="_blank"`；若宿主拦住外链，改用「复制」兜底。
-- 宿主源码不可读（app.asar 打包），别指望能翻出 DSH 内部实现。
+- 宿主源码在 app.asar 里，但**可以自己解**：头 16 字节，`headerSize = readUInt32LE(12)`，header JSON 在偏移 16，数据偏移 = 16 + headerSize + entry.offset，目录树在 `header.files` 递归（scoped 路径用 `/` 分隔）。已用它读过 `dsh-client-modules/lib/index.js`（前端 bundle 的 rev 算法）与 `dsh-desktop-host/lib/index.js`。
 - **`/x/player/wbi/v2` 硬封 -412**，任何签名/header 变体都失败，只能走无签名 `/x/player/v2`。
 - **`/x/player/v2` 返回跨视频共享的诱饵字幕轨**：同一视频连着请求会返回不同轨、不同内容（实测 6 次 5 错 1 对）。这不是缓存问题，加参数破坏缓存没用。
 - **弹幕 protobuf 的 content 是第 7 号字段**，按第 4 号解析会得到 0 条。
