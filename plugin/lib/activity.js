@@ -25,6 +25,7 @@ export const ACTIONS = {
   bili_article: '读专栏',
   bili_subtitle: '读字幕',
   bili_danmaku: '读弹幕',
+  bili_danmaku_words: '管过滤词表',
   bili_me: '查账号',
 }
 

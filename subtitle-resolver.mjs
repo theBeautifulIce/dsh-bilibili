@@ -263,7 +263,7 @@ export function createResolver(options) {
    * 默认过一遍噪音过滤（哈哈/问号/666 之类），别把一堆垃圾塞进上下文。
    * filterLevel: auto（默认，去硬噪音+短文本+重复） | strict（连口头禅反应也去） | off（不过滤）
    */
-  async function tryDanmaku(meta, maxSeg, filterLevel) {
+  async function tryDanmaku(meta, maxSeg, filterLevel, words) {
     const dm = await fetchDanmaku(meta.cid, meta.duration, maxSeg);
     if (!dm.length) return null;
     // 服务端返回的弹幕不是按时间排的（同一段里也有乱序），先按时间理顺，
@@ -272,7 +272,7 @@ export function createResolver(options) {
       .map((x) => ({ from: x.progress / 1000, to: x.progress / 1000, content: x.content }))
       .sort((a, b) => a.from - b.from);
     const level = filterLevel || 'auto';
-    const f = filterDanmaku(all, { level });
+    const f = filterDanmaku(all, { level, words: words || null });
     return {
       kind: 'danmaku',
       isAi: false,
@@ -311,6 +311,7 @@ export function createResolver(options) {
    * mode:   auto(默认, 全链) | transcript(只转写) | summary(只AI总结) | both(转写+总结)
    * source: auto(默认) | subtitle | conclusion | danmaku | chapters
    * filter:  auto(默认, 弹幕去噪) | strict(更狠) | off(不过滤)
+   * words:   自定义过滤词表 {hard:[], soft:[]}（主人自己在面板里改的那份）；不传用内置的
    *
    * 返回 { ok, source, blocks[], meta, tracks, ... }，blocks 里每个块自带 kind，
    * bili.mjs 按 kind 决定怎么打印（字幕轨 / AI 总结 / 弹幕 / 章节各有一套排版）。
@@ -322,6 +323,7 @@ export function createResolver(options) {
     const maxTries = Math.max(1, Math.min(Number(o.maxTries) || 10, 30));
     const maxSeg = Math.max(1, Math.min(Number(o.segments) || 10, 30));
     const filter = o.filter === 'off' || o.filter === 'strict' ? o.filter : 'auto';
+    const words = o.words && typeof o.words === 'object' ? o.words : null;
     const started = Date.now();
 
     let meta;
@@ -356,7 +358,7 @@ export function createResolver(options) {
       // 显式指定来源：只走这一条路，不做降级。
       if (source === 'subtitle') sub = await trySubtitle(meta, maxTries, o.onProgress);
       else if (source === 'conclusion') con = await tryConclusion(meta);
-      else if (source === 'danmaku') dm = await tryDanmaku(meta, maxSeg, filter);
+      else if (source === 'danmaku') dm = await tryDanmaku(meta, maxSeg, filter, words);
       else if (source === 'chapters') ch = await tryChapters(meta);
       if (con && mode === 'transcript') { con.summary = ''; con.outline = []; }
     } else if (mode === 'transcript') {
@@ -372,7 +374,7 @@ export function createResolver(options) {
       if (!sub) {
         con = await tryConclusion(meta);
         if (!con) {
-          dm = await tryDanmaku(meta, maxSeg, filter);
+          dm = await tryDanmaku(meta, maxSeg, filter, words);
           if (!dm) ch = await tryChapters(meta);
         }
       }

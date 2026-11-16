@@ -18,7 +18,13 @@
 //   subtitle <bvid>            视频内容：字幕轨→AI总结→弹幕→章节（登录）
 //                              [--chars N] [--mode auto|transcript|summary|both]
 //                              [--source auto|subtitle|conclusion|danmaku|chapters] [--max-tries N]
-//   danmaku <bvid>             弹幕（观众评论） [--n N] [--segments N]
+//   danmaku <bvid>             弹幕（观众评论） [--n N] [--segments N] [--filter auto|strict|off]
+//   words                      弹幕过滤词表（面板里也能改，三处共用一份）
+//                              words list                       列出词表
+//                              words add <词> [--tier hard|soft]  加一个词（按「包含」匹配）
+//                              words remove <词> [--tier hard|soft]  删一个词（内置词＝屏蔽它）
+//                              words edit <旧词> <新词> [--tier hard|soft]  改一个词
+//                              words reset                      恢复内置默认
 //   chapters <bvid>            章节
 //   playurl <bvid> [--qn 80]   播放地址
 import fs from 'node:fs';
@@ -28,6 +34,7 @@ import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { execFile } from 'node:child_process';
 import { createResolver } from './subtitle-resolver.mjs';
+import { readWordsIn, writeWordsIn, resetWordsIn, addWord, removeWord, replaceWord, defaultWords } from './danmaku-words.mjs';
 
 const require = createRequire(import.meta.url);
 const qrcode = require('./vendor/qrcode.js');
@@ -439,6 +446,9 @@ async function cmdHistory(argv) {
 // 这里只负责把结果打印成人能读的样子。
 const resolver = createResolver({ readCookieHeader: () => cookieHeader(loadCookies()) });
 
+/** 主人自己改的那份过滤词表（面板里增删改的就是它），没有就内置默认。 */
+const words = readWordsIn(DATA);
+
 const SUBTITLE_MODES = new Set(['auto', 'transcript', 'summary', 'both']);
 const SUBTITLE_SOURCES = new Set(['auto', 'subtitle', 'conclusion', 'danmaku', 'chapters']);
 /** 弹幕过滤档位：auto(默认, 去硬噪音+短句+重复) | strict(连口头禅也去) | off(不过滤) */
@@ -448,6 +458,8 @@ const DANMAKU_FILTERS = new Set(['auto', 'strict', 'off']);
 const NOISE_LABEL = {
   empty: '空', symbol: '纯符号', laugh: '笑声', digits: '纯数字', ascii: '纯字母',
   emoticon: '表情', phrase: '口水词', reaction: '口头禅', short: '过短', dup: '重复',
+  spam: '刷屏标记', repeatChar: '字符刷屏', laugh2: '笑声变体',
+  custom: '我加的词', customReaction: '我加的口头禅',
 };
 
 /** 秒数 -> 00:29 这种对齐的时间戳（大纲、章节用；转写行用 dur() 的 m:ss）。 */
@@ -559,7 +571,7 @@ async function cmdSubtitle(argv) {
   const maxChars = Math.max(500, Math.min(Number(argOf(argv, '--chars', 8000)) || 8000, 20000));
   const maxTries = Math.max(1, Math.min(Number(argOf(argv, '--max-tries', 10)) || 10, 30));
   const bvid = await resolveBvid(id);
-  const r = await resolver.resolve(bvid, { mode, source, maxTries, filter });
+  const r = await resolver.resolve(bvid, { mode, source, maxTries, filter, words });
   if (!r.ok) {
     if (!r.meta) return console.log('失败: ' + (r.reason || '取不到视频信息'));
     return printEmpty(r.meta, emptyNote(mode, source));
@@ -580,7 +592,7 @@ async function cmdDanmaku(argv) {
   const rawFilter = argOf(argv, '--filter', 'auto');
   const filter = DANMAKU_FILTERS.has(rawFilter) ? rawFilter : 'auto';
   const bvid = await resolveBvid(id);
-  const r = await resolver.resolve(bvid, { mode: 'auto', source: 'danmaku', segments, filter });
+  const r = await resolver.resolve(bvid, { mode: 'auto', source: 'danmaku', segments, filter, words });
   if (!r.ok) {
     if (!r.meta) return console.log('失败: ' + (r.reason || '取不到视频信息'));
     return printEmpty(r.meta, '这个视频没有弹幕。');
@@ -608,6 +620,69 @@ async function cmdChapters(argv) {
 }
 
 
+/** 弹幕过滤词表：面板、CLI、agent 工具共用这一份。 */
+async function cmdWords(argv) {
+  const action = String(argv._[0] || 'list');
+  const tier = argOf(argv, '--tier', 'hard') === 'soft' ? 'soft' : 'hard';
+  if (action === 'list') {
+    const w = readWordsIn(DATA);
+    console.log('# 弹幕过滤词表' + (w.builtIn ? '（内置默认，还没自定义过）' : '（自定义）'));
+    console.log('文件: ' + path.join(DATA, 'danmaku-words.json') + (w.updatedAt ? ' | 更新于 ' + w.updatedAt : ''));
+    console.log('生效中的硬噪音（任何档都丢）' + w.hard.length + ' 条：');
+    for (const x of w.hard) console.log('  - ' + x + (w.custom.hard.includes(x) ? '  [我的]' : ''));
+    console.log('生效中的口头禅（只有严格档丢）' + w.soft.length + ' 条：');
+    for (const x of w.soft) console.log('  - ' + x + (w.custom.soft.includes(x) ? '  [我的]' : ''));
+    if (w.removed.hard.length || w.removed.soft.length) {
+      console.log('已屏蔽的内置词（不再丢）：' + w.removed.hard.concat(w.removed.soft).join('、'));
+    }
+    if (w.custom.hard.length || w.custom.soft.length) {
+      console.log('我加的词（按包含匹配）：');
+      for (const x of w.custom.hard.concat(w.custom.soft)) console.log('  * ' + x);
+    }
+    return;
+  }
+  if (action === 'reset') {
+    const w = resetWordsIn(DATA);
+    console.log('已恢复内置默认词表（硬噪音 ' + w.hard.length + ' 条，口头禅 ' + w.soft.length + ' 条）');
+    return;
+  }
+  const current = readWordsIn(DATA);
+  let next = current;
+  if (action === 'add') {
+    const word = String(argv._[1] || '').trim();
+    if (word === '') return console.log('要加的词是空的');
+    const lower = word.toLowerCase();
+    const builtIn = defaultWords()[tier].some((x) => x.toLowerCase() === lower);
+    const wasShielded = current.removed[tier].some((x) => x.toLowerCase() === lower);
+    const wasMine = current.custom[tier].some((x) => x.toLowerCase() === lower);
+    next = addWord(current, tier, word);
+    if (wasShielded) console.log('已取消屏蔽（这个内置词又开始丢了）：' + word);
+    else if (wasMine) console.log('已经在我的词里了：' + word);
+    else if (builtIn) console.log('这是内置词，本来就丢：' + word);
+    else console.log('已加入（' + tier + '，按包含匹配）：' + word);
+  } else if (action === 'remove') {
+    const word = String(argv._[1] || '').trim();
+    if (word === '') return console.log('要删的词是空的');
+    const lower = word.toLowerCase();
+    const builtIn = defaultWords()[tier].some((x) => x.toLowerCase() === lower);
+    const wasMine = current.custom[tier].some((x) => x.toLowerCase() === lower);
+    next = removeWord(current, tier, word);
+    if (builtIn) console.log('已屏蔽（内置词以后不再丢）：' + word);
+    else if (wasMine) console.log('已删除：' + word);
+    else console.log('本来就没有：' + word);
+  } else if (action === 'edit') {
+    const oldWord = String(argv._[1] || '').trim();
+    const newWord = String(argv._[2] || '').trim();
+    if (oldWord === '' || newWord === '') return console.log('要改成什么？用法：words edit <旧词> <新词> [--tier hard|soft]');
+    next = replaceWord(current, oldWord, newWord, tier);
+    console.log('已改：' + oldWord + ' -> ' + newWord);
+  } else {
+    console.log('用法: words list | add <词> | remove <词> | edit <旧词> <新词> | reset   （--tier hard|soft）');
+    return;
+  }
+  const saved = writeWordsIn(DATA, next);
+  console.log('已保存（生效：硬噪音 ' + saved.hard.length + ' 条，口头禅 ' + saved.soft.length + ' 条；我加的 ' + saved.custom.hard.length + '/' + saved.custom.soft.length + ' 条）');
+}
 async function cmdPlayurl(argv) {
   const id = argv._[0];
   const qn = argOf(argv, '--qn', '80');
@@ -635,7 +710,7 @@ async function main() {
   const rest = raw.slice(1);
   const positional = rest.filter((a) => !a.startsWith('--'));
   const argv = { raw, _: positional, indexOf: (x) => raw.indexOf(x) };
-  const table = { login: cmdLogin, me: cmdMe, search: cmdSearch, info: cmdInfo, hot: cmdHot, rank: cmdRank, comments: cmdComments, up: cmdUp, feed: cmdFeed, dynamic: cmdDynamic, history: cmdHistory, subtitle: cmdSubtitle, danmaku: cmdDanmaku, chapters: cmdChapters, article: cmdArticle, playurl: cmdPlayurl };
+  const table = { login: cmdLogin, me: cmdMe, search: cmdSearch, info: cmdInfo, hot: cmdHot, rank: cmdRank, comments: cmdComments, up: cmdUp, feed: cmdFeed, dynamic: cmdDynamic, history: cmdHistory, subtitle: cmdSubtitle, danmaku: cmdDanmaku, chapters: cmdChapters, words: cmdWords, article: cmdArticle, playurl: cmdPlayurl };
   const fn = table[cmd];
   if (!fn) { console.log('commands: ' + Object.keys(table).join(', ')); process.exit(1); }
   await fn({ ...argv, _: positional, indexOf: (x) => raw.indexOf(x) });

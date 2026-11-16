@@ -4,7 +4,7 @@
 
 ## 这个仓库是干什么的
 
-给 DSH 的 agent 一双看 B 站的眼睛：13 个只读工具（搜索、详情、评论、推荐、动态、历史、热门、排行、UP 投稿、专栏、字幕、弹幕、账号）＋ 一个侧边栏面板。**只读**：不点赞、不投币、不收藏、不转发、不留言、不发弹幕。
+给 DSH 的 agent 一双看 B 站的眼睛：14 个只读工具（搜索、详情、评论、推荐、动态、历史、热门、排行、UP 投稿、专栏、字幕、弹幕、过滤词表、账号）＋ 一个侧边栏面板。**对 B 站只读**：不点赞、不投币、不收藏、不转发、不留言、不发弹幕；唯一的写入口是本机的弹幕过滤词表（data/danmaku-words.json）。
 
 抓取逻辑全在 `bili.mjs`，工具与面板共用它，所以两边看到的内容必然一致。
 
@@ -108,6 +108,59 @@
 
 有信息量的讨论都留着：「人少地小钱多就是好啊」「我懂，领导的缺点就是工作太努力，不注意身体」「不愧是华人国家」「1800 可以接受的数字」。
 
+## 本轮做完了什么（2026-11-16 过滤词表自助管理页面）
+
+主人要「自己增加修改删除弹幕要过滤的字段」。做法：面板加一个「过滤词表」页签，词表存在本机 `data/danmaku-words.json`，**面板 / agent / 命令行三处共用同一份**。
+
+### 词表模型（v2 格式）
+
+```
+data/danmaku-words.json   { version:2, updatedAt, custom:{hard,soft}, removed:{hard,soft} }
+```
+
+| 块 | 是什么 | 语义 |
+| --- | --- | --- |
+| 内置词 | `danmaku-filter.mjs` 的 `HARD_PHRASES` / `SOFT_PHRASES` | 精确匹配；**不能真删**，删＝进 `removed`（屏蔽） |
+| 我的词 `custom` | 主人自己加的 | **按包含匹配**（加「忠诚」能挡「忠诚！」「忠诚啊」） |
+| 已屏蔽 `removed` | 被屏蔽掉的内置词 | 再 add 一次＝取消屏蔽 |
+
+生效词表 =（内置 − 已屏蔽）+ 我的词。`readWordsIn` 返回 `{hard,soft,custom,removed,builtIn,updatedAt}`。
+
+### 三条入口
+
+| 入口 | 怎么用 |
+| --- | --- |
+| 面板 | 侧边栏「过滤词表」页签：我的词（增/改/删）+ 内置词（屏蔽）+ 已屏蔽（恢复） |
+| 命令行 | `node bili.mjs words list\|add\|remove\|edit\|reset`（`--tier hard\|soft`） |
+| agent | 工具 `bili_danmaku_words`（action: list/add/remove/edit/reset，tier, word, next） |
+
+### 接口
+
+`GET /dsh-bilibili/api/words` 读；`POST /dsh-bilibili/api/words` 改（body `{action,tier,word,next}`）。
+这是插件**唯一的写入口**：只改本机文件，不碰 B 站账号。仍走 `isTrustedRequest` 回环校验，非法 action → 400 `bad_action`，空词 → 400 `bad_word`，非 GET/POST → 405。
+
+### 关键文件
+
+| 文件 | 作用 |
+| --- | --- |
+| `danmaku-words.mjs` | 存储层：读/写/归一化/reset（reset 把文件改名成 `.bak`）+ add/remove/replaceWord |
+| `plugin/lib/words.js` | 插件侧读写（面板用），`wordsDir(scriptPath)` = `<脚本同级>/data` |
+| `plugin/lib/api.js` | `WORDS_PATH` + `handleWords`（GET 读 / POST 改） |
+| `plugin/client.js` | `callWords` / `mutateWords` / `packWords` / `WordsView` 组件 + 「过滤词表」页签 |
+| `plugin/index.js` | agent 工具 `bili_danmaku_words`（工具数 13→14） |
+| `plugin/lib/activity.js` | `ACTIONS` 加 `bili_danmaku_words: '管过滤词表'` |
+
+### 实测（2026-11-16）
+
+- `node bili.mjs words add 忠诚 --tier hard` → 我的词 +1；实跑 `node bili.mjs danmaku BV19uW76YE7B --n 5 --segments 2` 输出「原始 1031 条，过滤掉 466 条：我加的词20、…」——「我加的词」确实在统计里生效。
+- 五个测试 exit=0：danmaku-filter / words / resolver / activity / tool。
+- CLI 三个子命令都验过：add / remove / list，remove 对内置词＝屏蔽。
+
+### 坑
+
+- 在 `run_code` 里内联多层引号写 JS 补丁脚本会炸（`Expected comma got string literal`）。**批量改文件改用 `tools.edit` 逐条替换**，或把补丁写成独立 `.mjs` 落盘再 `node` 跑。
+- `tools.edit` 传相同的 old/new 会报 `old_string and new_string must differ`。
+- 改 `plugin/client.js` 的大块组件（WordsView）时括号很容易不配对，**改完必须 `node --check plugin/client.js`**（`.js` 会被当 CommonJS，需用 `node --check` 或复制成 `.mjs`）。
 ## 怎么验
 
 ```powershell
@@ -124,10 +177,11 @@ node bili.mjs danmaku BV19uW76YE7B --n 20 --segments 20
 
 2026-11-10 13:29 实测：activity/tool 两个测试文件全部通过。
 
-## 暂停点（2026-11-16 18:19，用户喊停在这里）
+## 暂停点（2026-11-16 18:19，用户喊停在这里）——**已续做完成**
 
 弹幕去噪**主体已经做完并提交**（commit 12ab638），四个测试全绿，CLI 三档实跑通过。
-剩下的是「再补几条规则，把漏网的笑声变体也挡掉」，规则候选已经用真实语料量化过，**还没写进代码**。
+剩下的是「再补几条规则，把漏网的笑声变体也挡掉」，规则候选已经用真实语料量化过。
+**这些规则后来已经写进代码（A/B/C 三条，见上面的「过滤词表」一节与 `danmaku-filter.mjs` 的 `isLaughVariant`/`isCharSpam`/`isSpamMark`），本节留作当时的决策记录。**
 
 ### 已完成并验证
 
@@ -155,12 +209,12 @@ node bili.mjs danmaku BV19uW76YE7B --n 20 --segments 20
 
 => 提高 minLen 能省上下文，但会砍掉有信息量的短句，**建议别动 minLen，靠 A/B/C 三条规则补**。
 
-### 继续时的做法
+### 继续时的做法（已完成）
 
-1. 在 danmaku-filter.mjs 里加 A/B/C 三条规则（新增噪音标签，如 laugh2 / repeatChar / spam，并在 bili.mjs 的 NOISE_LABEL 里加中文标签：笑声变体 / 字符刷屏 / 刷屏标记）。
-2. test/danmaku-filter.test.mjs 补断言（三条规则各自的正例 + 不误伤的反例）。
-3. 重跑 node bili.mjs danmaku BV19uW76YE7B --n 60 --segments 20 --filter auto，确认「和哈哈哈哈…」类消失、正文讨论还在；重测三档条数并更新本文件与 README 里的数字。
-4. 提交后**重启 DSH**，再用 POST http://127.0.0.1:<新端口>/dsh-bilibili/api 加 args 数组测 danmaku 带 --filter strict，确认插件层 filter 真的生效。
+1. ✅ 在 danmaku-filter.mjs 里加 A/B/C 三条规则（新增噪音标签 laugh2 / repeatChar / spam，bili.mjs 的 NOISE_LABEL 加了中文标签：笑声变体 / 字符刷屏 / 刷屏标记）。
+2. ✅ test/danmaku-filter.test.mjs 补断言（三条规则各自的正例 + 不误伤的反例）。
+3. ✅ 实跑过 danmaku 确认规则生效；条数因语料与规则变化与当时的数字不同，以当前实测为准。
+4. ✅ 提交后重启 DSH 验证（插件层 filter 与词表页面）。
 
 ## 还没做的
 

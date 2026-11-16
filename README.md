@@ -8,20 +8,23 @@
 bili.mjs              全部抓取逻辑（登录、搜索、详情、评论、feed、排行、历史、视频内容），命令行可直接跑
 subtitle-resolver.mjs 视频内容解析链：字幕轨 → AI 总结 → 弹幕 → 章节（字幕轨按 id_str 交叉校验，防串台）
 danmaku-filter.mjs    弹幕去噪：丢掉哈哈/问号/666 这类没信息量的弹幕（auto/strict/off 三档）
+danmaku-words.mjs     过滤词表的存储层：内置词 / 我的词 / 已屏蔽三块，存 data/danmaku-words.json
 subtitle-research.md  AI 字幕能力的技术探索报告（覆盖率、命中判据、限制）
 probe.mjs             接口连通性探针
 probe-subtitle.mjs    字幕链路的 CLI 探针
 vendor/qrcode.js      扫码登录用的二维码生成库（Kazuhiko Arase, MIT）
 plugin/index.js       插件主体：注册只读工具 + 挂侧边栏接口 + 记足迹
 plugin/client.js      左侧边栏「B站」图标与整页（无构建，浏览器直跑）
-plugin/lib/api.js     侧边栏接口 /dsh-bilibili/api（命令白名单 + 回环校验）与 /dsh-bilibili/api/activity（足迹）
+plugin/lib/api.js     侧边栏接口 /dsh-bilibili/api（命令白名单 + 回环校验）、/dsh-bilibili/api/activity（足迹）、/dsh-bilibili/api/words（词表）
 plugin/lib/activity.js  足迹：写读本机 activity.jsonl、把 bili.mjs 输出压成「看了什么」
+plugin/lib/words.js    词表读写（面板用）：加/删/改/恢复默认
 plugin/cordis.patch.yml  插件在 bundle 里的注入补丁
 plugin/README.md      插件安装与边界说明（详细）
 test/activity.test.mjs  足迹解析/写读/接口自测（node test/activity.test.mjs）
 test/tool.test.mjs      端到端自测：假 ctx 挂插件，真跑一次工具看足迹落盘
 test/resolver.test.mjs  解析链自测（假 fetch，不联网）：防串台、降级规则、弹幕 protobuf、弹幕过滤
-test/danmaku-filter.test.mjs 弹幕去噪自测（不联网）：classify 判定、三档过滤、重复折叠
+test/danmaku-filter.test.mjs 弹幕去噪自测（不联网）：classify 判定、三档过滤、重复折叠、自定义词
+test/words.test.mjs    过滤词表自测（不联网）：存储层、插件侧读写、/words 接口
 data/                 登录态 cookies.json 与运行产物 activity.jsonl（.gitignore，不入库）
 ```
 
@@ -78,6 +81,38 @@ node D:\aboutAI\dsh-bilibili\bili.mjs chapters BV1xx411c7mD
 
 不会误伤正文：像「这不是常规操作吗？哈哈哈哈哈哈」这种带内容的行不会被当成纯笑声丢掉。输出会写明「原始 N 条，过滤掉 M 条：笑声276、过短334…」。
 
+## 过滤词表（主人自己增删改，0.4.0 起）
+
+规则挡不住的词，主人可以自己加。侧边栏面板多了一个「过滤词表」页签，改一次，**面板看弹幕、agent 读弹幕、命令行读弹幕**三处都生效：
+
+```
+data/danmaku-words.json   { version:2, updatedAt, custom:{hard,soft}, removed:{hard,soft} }
+```
+
+词表分三块：
+
+| 块 | 是什么 | 能做什么 |
+| --- | --- | --- |
+| 内置词 | 插件自带的硬噪音/口头禅 | 只能「屏蔽」（以后不再丢它），可以随时恢复 |
+| 我的词 | 主人自己加的 | 增/改/删；按**包含**匹配（加了「忠诚」，「忠诚！」「忠诚啊」都会丢） |
+| 已屏蔽 | 被屏蔽掉的内置词 | 点一下恢复 |
+
+- 两档：`hard`＝任何过滤档都丢；`soft`＝只有严格档丢。
+- 内置词仍是**精确**匹配，避免「好」这种短词误伤一片；我的词才按包含匹配。
+- 存在本机 `data/danmaku-words.json`，`data/` 已 gitignore，不入库；删掉文件就回到内置默认。
+
+命令行也能改：
+
+```powershell
+node D:\aboutAI\dsh-bilibili\bili.mjs words list
+node D:\aboutAI\dsh-bilibili\bili.mjs words add 忠诚 --tier hard
+node D:\aboutAI\dsh-bilibili\bili.mjs words remove 忠诚 --tier hard
+node D:\aboutAI\dsh-bilibili\bili.mjs words edit 旧词 新词 --tier soft
+node D:\aboutAI\dsh-bilibili\bili.mjs words reset
+```
+
+agent 也有工具 `bili_danmaku_words`（action: list/add/remove/edit/reset）。
+
 
 ## 命令行
 
@@ -101,6 +136,7 @@ node D:\aboutAI\dsh-bilibili\bili.mjs info BV1xx411c7mD
 ## 只读边界
 
 - 工具与侧边栏接口只暴露 GET 类读取命令：`search / info / comments / feed / dynamic / history / hot / rank / up / me / article / subtitle / danmaku / chapters`；
+- 唯一的写入口是本机的弹幕过滤词表（`/dsh-bilibili/api/words`），只改本机文件，不碰 B 站账号；
 - 参数只接受字符串数组，逐项做字符白名单校验，防命令注入；
 - 接口只信任回环/同源请求，挡掉跨站调用；
 - 登录 cookie 只存在本机 `data/cookies.json`，不进仓库、不上报。

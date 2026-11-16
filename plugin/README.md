@@ -8,10 +8,12 @@
 bili.mjs              实体都在这里：登录、抓取、打印（命令行可直接跑）
 subtitle-resolver.mjs  视频内容解析链：字幕轨 → AI 总结 → 弹幕 → 章节（防串台校验在这里）
 danmaku-filter.mjs    弹幕去噪：丢掉哈哈/问号/666 这类没信息量的弹幕
+danmaku-words.mjs     过滤词表存储层（内置词/我的词/已屏蔽），存 data/danmaku-words.json
 plugin/index.js       插件主体：注册只读工具 + 挂侧边栏接口 + 记足迹
 plugin/client.js      左侧边栏的「B站」图标和整页（无构建，浏览器直跑）
-plugin/lib/api.js     侧边栏接口 /dsh-bilibili/api（命令白名单 + 回环校验）与 /dsh-bilibili/api/activity（足迹）
+plugin/lib/api.js     侧边栏接口 /dsh-bilibili/api（命令白名单 + 回环校验）、/dsh-bilibili/api/activity（足迹）、/dsh-bilibili/api/words（词表）
 plugin/lib/activity.js  足迹模块：写读 activity.jsonl、解析 bili.mjs 输出
+plugin/lib/words.js     过滤词表读写（面板用）：加/删/改/恢复默认
 plugin/cordis.patch.yml
 data/cookies.json     登录态（扫码后写入，插件只读复用）
 data/activity.jsonl   足迹日志（agent 看过什么；.gitignore，不入库）
@@ -42,6 +44,17 @@ data/activity.jsonl   足迹日志（agent 看过什么；.gitignore，不入库
 
 实测（BV19uW76YE7B，2296 条原始弹幕）：`auto` 留 1341 条，`strict` 留 923 条，`off` 全给。
 
+## 过滤词表（0.4.0 起）
+
+规则挡不住的词，主人可以自己加。面板多一个「过滤词表」页签：
+
+- **我加的词**：按「包含」匹配，加了「忠诚」，「忠诚！」「忠诚啊」都会丢。可增/改/删；分两档 —— `hard`（任何过滤档都丢）/ `soft`（只有严格档丢）。
+- **内置词**：插件自带的，可「屏蔽」（以后不再丢它），随时能恢复。内置词是精确匹配，避免短词误伤。
+- 改一次，**面板看弹幕、agent 读弹幕、命令行读弹幕**三处都生效。
+- 存在本机 `data/danmaku-words.json`（`data/` 已 gitignore，不入库）；删掉文件就回到内置默认。
+- 命令行：`node bili.mjs words list|add|remove|edit|reset`；agent 工具：`bili_danmaku_words`。
+
+这是插件唯一的写入口，只动本机文件，不碰 B 站账号。
 ## 命令行
 
 ```

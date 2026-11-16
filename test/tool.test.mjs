@@ -46,9 +46,10 @@ const ctx = {
 
 await apply(ctx, { scriptPath: SCRIPT })
 
-check('注册了 13 个只读工具', tools.size === 13, String(tools.size))
+check('注册了 14 个只读工具', tools.size === 14, String(tools.size))
 check('有 bili_search', tools.has('bili_search'))
 check('有 bili_danmaku', tools.has('bili_danmaku'))
+check('有 bili_danmaku_words', tools.has('bili_danmaku_words'))
 
 const before = existsSync(activityFile(SCRIPT)) ? readActivity(SCRIPT, 500).length : 0
 const result = await tools.get('bili_search').execute({ query: '影之刃零', n: 3 })
@@ -64,6 +65,14 @@ check('记录了关键词', last?.target === '影之刃零', last?.target)
 check('记录了条目', (last?.items?.length ?? 0) >= 1, JSON.stringify(last?.items))
 check('记录了耗时', typeof last?.ms === 'number' && last.ms >= 0, String(last?.ms))
 check('日志文件在本机 data 目录', activityFile(SCRIPT).endsWith('data\\activity.jsonl'), activityFile(SCRIPT))
+
+// 词表工具：查一下词表（只读），再确认它确实会留下足迹。
+const wordsResult = await tools.get('bili_danmaku_words').execute({ action: 'list' })
+const wordsText = String(wordsResult?.text ?? '')
+check('词表工具返回了词表', wordsText.includes('硬噪音'), wordsText.slice(0, 80))
+const afterWords = readActivity(SCRIPT, 500)
+check('词表工具也记了足迹', afterWords.length === after.length + 1, `${after.length} -> ${afterWords.length}`)
+check('词表足迹动作是「管过滤词表」', afterWords[0]?.action === '管过滤词表', afterWords[0]?.action)
 
 console.log('最后一条足迹：')
 console.log(JSON.stringify(last, null, 2))

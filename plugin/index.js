@@ -201,6 +201,29 @@ const READONLY_TOOLS = [
     },
   },
   {
+    name: 'bili_danmaku_words',
+    description: '查看/修改本机的弹幕过滤词表（硬噪音＝任何档都丢；口头禅＝只有严格档丢）。面板里有同名页面，这里给 agent 用。只改本机文件，不碰 B 站账号。Read-only w.r.t. Bilibili.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', description: 'list (default) | add | remove | edit | reset' },
+        tier: { type: 'string', description: 'hard (default, 任何档都丢) | soft (只有严格档丢)' },
+        word: { type: 'string', description: '要加/删/改的词。' },
+        next: { type: 'string', description: 'edit 时的新词。' },
+      },
+    },
+    build: (args) => {
+      const action = ['list', 'add', 'remove', 'edit', 'reset'].includes(String(args.action)) ? String(args.action) : 'list'
+      const tier = String(args.tier) === 'soft' ? 'soft' : 'hard'
+      const word = String(args.word ?? '').trim()
+      const next = String(args.next ?? '').trim()
+      if (action === 'list' || action === 'reset') return ['words', action]
+      if (action === 'add') return ['words', 'add', word, '--tier', tier]
+      if (action === 'remove') return ['words', 'remove', word, '--tier', tier]
+      return ['words', 'edit', word, next, '--tier', tier]
+    },
+  },
+  {
     name: 'bili_me',
     description: 'Check which Bilibili account is logged in (name, mid, coins, vip). Read-only.',
     parameters: { type: 'object', properties: {} },

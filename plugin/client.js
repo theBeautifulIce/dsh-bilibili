@@ -80,6 +80,59 @@ window.__ModuleLoader__.load({
       throw lastError ?? new Error('足迹接口不可用')
     }
 
+    /** 读弹幕过滤词表（本机文件，不调 B 站）。 */
+    async function callWords() {
+      let lastError
+      for (const url of apiCandidates(`${API_PATH}/words`)) {
+        try {
+          const response = await fetch(url, { method: 'GET', headers: { accept: 'application/json' } })
+          const payload = await response.json().catch(() => ({}))
+          if (payload && payload.ok === true) return payload.value ?? {}
+          if (payload?.error?.message) throw new Error(payload.error.message)
+          throw new Error(`接口 ${response.status}`)
+        } catch (error) {
+          lastError = error
+        }
+      }
+      throw lastError ?? new Error('词表接口不可用')
+    }
+
+    /** 改词表：add / remove / edit / reset。 */
+    async function mutateWords(body) {
+      let lastError
+      for (const url of apiCandidates(`${API_PATH}/words`)) {
+        try {
+          const response = await fetch(url, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          })
+          const payload = await response.json().catch(() => ({}))
+          if (payload && payload.ok === true) return payload.value ?? {}
+          if (payload?.error?.message) throw new Error(payload.error.message)
+          throw new Error(`接口 ${response.status}`)
+        } catch (error) {
+          lastError = error
+        }
+      }
+      throw lastError ?? new Error('词表接口不可用')
+    }
+
+    /** 把接口返回的词表规整成面板要用的形状（缺字段就补空，别让页面炸）。 */
+    function packWords(value) {
+      const list = (input) => (Array.isArray(input) ? input.filter((one) => typeof one === 'string') : [])
+      const custom = value?.custom ?? {}
+      const removed = value?.removed ?? {}
+      return {
+        hard: list(value?.hard),
+        soft: list(value?.soft),
+        custom: { hard: list(custom.hard), soft: list(custom.soft) },
+        removed: { hard: list(removed.hard), soft: list(removed.soft) },
+        builtIn: value?.builtIn === true,
+        updatedAt: String(value?.updatedAt ?? ''),
+      }
+    }
+
     // --------------------------------------------------------------- 样式 --
 
     function installStyles(ctx) {
@@ -129,6 +182,19 @@ window.__ModuleLoader__.load({
       .bl-act-item a:hover, .bl-act-title a:hover { text-decoration:underline }
       .bl-act-more { font-size:11px; color:var(--dsw-alias-label-secondary,#57606a); margin-top:2px }
       .bl-act-empty { font-size:12px; color:var(--dsw-alias-label-secondary,#57606a) }
+      .bl-w { display:flex; flex-direction:column; gap:12px }
+      .bl-w-sec { display:flex; flex-direction:column; gap:6px }
+      .bl-w-name { font-size:12px; font-weight:650; color:var(--dsw-alias-label-secondary,#57606a) }
+      .bl-w-row { display:flex; gap:6px; align-items:center }
+      .bl-w-input { flex:1 1 auto; min-width:0; padding:4px 8px; font-size:12px }
+      .bl-w-add { display:flex; gap:6px; align-items:center }
+      .bl-w-msg { font-size:12px; color:var(--dsw-alias-label-secondary,#57606a) }
+      .bl-w-list { display:flex; flex-direction:column; gap:4px }
+      .bl-w-text { flex:1 1 auto; min-width:0; font-size:12px; word-break:break-all }
+      .bl-w-tabs { display:flex; gap:6px; flex-wrap:wrap }
+      .bl-w-chips { display:flex; gap:4px; flex-wrap:wrap }
+      .bl-w-chip { display:inline-flex; align-items:center; gap:2px; padding:1px 4px 1px 7px; font-size:11px; border:1px solid var(--dsw-alias-border,#d0d7de); border-radius:10px }
+      .bl-w-x { border:0; background:transparent; cursor:pointer; font-size:12px; line-height:1; color:var(--dsw-alias-label-secondary,#57606a); padding:0 2px }
       `
       const existing = typeof document !== 'undefined' ? document.getElementById(STYLE_ID) : null
       if (existing !== null) existing.remove()
@@ -154,6 +220,7 @@ window.__ModuleLoader__.load({
       { id: 'rank', label: '排行', args: () => ['rank', '--rid', '0', '--n', '15'] },
       { id: 'me', label: '账号', args: () => ['me'] },
       { id: 'activity', label: '七七的足迹', activity: true },
+      { id: 'words', label: '过滤词表', words: true },
     ]
 
     // ------------------------------------------------------------ 足迹视图 --
@@ -243,6 +310,144 @@ window.__ModuleLoader__.load({
                 : null))))))
     }
 
+    // ---------------------------------------------------------- 词表视图 --
+
+    function WordsView(props) {
+      const { state, onChange, onAction } = props
+      const { words, loading, error, msg, tier, newHard, newSoft, editOld, editNew } = state
+
+      const custom = words.custom || { hard: [], soft: [] }
+      const removed = words.removed || { hard: [], soft: [] }
+
+      // 生效词表里含内置词 + 我的词；去掉我的词，剩下的就是内置词。
+      const builtInOf = (tierName) => {
+        const mine = tierName === 'soft' ? custom.soft : custom.hard
+        const all = tierName === 'soft' ? words.soft : words.hard
+        return all.filter((w) => !mine.includes(w))
+      }
+
+      const editValue = (word) => (editOld === word ? editNew : '')
+      const editDisabled = (word) => loading || (editOld === word ? editNew.trim() === '' : true)
+
+      // 我加的词：可加、可改、可删
+      const renderMine = (tierName, title, hint) => {
+        const mine = tierName === 'soft' ? custom.soft : custom.hard
+        const value = tierName === 'soft' ? newSoft : newHard
+        const setValue = tierName === 'soft' ? 'newSoft' : 'newHard'
+        return h('div', { className: 'bl-w-sec' },
+          h('div', { className: 'bl-w-name' }, title + '（' + mine.length + ' 条）'),
+          h('div', { className: 'bl-w-msg' }, hint),
+          h('div', { className: 'bl-w-add' },
+            h('input', {
+              className: 'bl-input bl-w-input',
+              placeholder: tierName === 'soft' ? '新词（只有严格档才丢）' : '新词（任何档都丢）',
+              value,
+              onChange: (event) => onChange({ [setValue]: event.target.value }),
+              onKeyDown: (event) => { if (event.key === 'Enter') onAction('add', tierName, value) },
+            }),
+            h('button', {
+              type: 'button',
+              className: 'bl-btn is-primary',
+              disabled: loading || String(value).trim() === '',
+              onClick: () => onAction('add', tierName, value),
+            }, '加上')),
+          mine.length === 0
+            ? h('div', { className: 'bl-act-empty' }, '（还没加过）')
+            : h('div', { className: 'bl-w-list' },
+              ...mine.map((word) =>
+                h('div', { className: 'bl-w-row', key: word },
+                  h('span', { className: 'bl-w-text' }, word),
+                  h('input', {
+                    className: 'bl-input bl-w-input',
+                    placeholder: '改成…',
+                    value: editValue(word),
+                    onChange: (event) => onChange({ editOld: word, editNew: event.target.value }),
+                    onKeyDown: (event) => { if (event.key === 'Enter') onAction('edit', tierName, word) },
+                  }),
+                  h('button', {
+                    type: 'button',
+                    className: 'bl-btn',
+                    disabled: editDisabled(word),
+                    onClick: () => onAction('edit', tierName, word),
+                  }, '改'),
+                  h('button', {
+                    type: 'button',
+                    className: 'bl-btn',
+                    disabled: loading,
+                    onClick: () => onAction('remove', tierName, word),
+                  }, '删')))))
+      }
+
+      // 内置词：只能屏蔽（屏蔽后不再丢）
+      const renderBuiltIn = () => {
+        const list = builtInOf(tier)
+        return h('div', { className: 'bl-w-sec' },
+          h('div', { className: 'bl-w-name' }, '内置词（' + list.length + ' 条生效）'),
+          h('div', { className: 'bl-w-msg' }, '内置词是插件自带的。点「屏蔽」就不再丢它了，屏蔽过的词可以随时恢复。'),
+          h('div', { className: 'bl-w-tabs' },
+            h('button', {
+              type: 'button',
+              className: 'bl-btn' + (tier === 'hard' ? ' is-primary' : ''),
+              onClick: () => onChange({ tier: 'hard' }),
+            }, '硬噪音（任何档都丢）'),
+            h('button', {
+              type: 'button',
+              className: 'bl-btn' + (tier === 'soft' ? ' is-primary' : ''),
+              onClick: () => onChange({ tier: 'soft' }),
+            }, '口头禅（严格档才丢）')),
+          list.length === 0
+            ? h('div', { className: 'bl-act-empty' }, '（这一档没有内置词了）')
+            : h('div', { className: 'bl-w-chips' },
+              ...list.map((word) =>
+                h('span', { className: 'bl-w-chip', key: word },
+                  word,
+                  h('button', {
+                    type: 'button',
+                    className: 'bl-w-x',
+                    title: '屏蔽这个词',
+                    disabled: loading,
+                    onClick: () => onAction('remove', tier, word),
+                  }, '×')))))
+      }
+
+      // 已屏蔽的内置词：可以恢复
+      const renderRemoved = () => {
+        const list = removed.hard.concat(removed.soft)
+        if (list.length === 0) return null
+        return h('div', { className: 'bl-w-sec' },
+          h('div', { className: 'bl-w-name' }, '已屏蔽（' + list.length + ' 条）'),
+          h('div', { className: 'bl-w-msg' }, '这些内置词不再被过滤了。'),
+          h('div', { className: 'bl-w-chips' },
+            ...list.map((word) =>
+              h('span', { className: 'bl-w-chip', key: word },
+                word,
+                h('button', {
+                  type: 'button',
+                  className: 'bl-w-x',
+                  title: '恢复这个词',
+                  disabled: loading,
+                  onClick: () => onAction('restore', removed.soft.includes(word) ? 'soft' : 'hard', word),
+                }, '↺')))))
+      }
+
+      return h('div', { className: 'bl-w' },
+        h('div', { className: 'bl-act-bar' },
+          h('div', { className: 'bl-act-count' },
+            loading
+              ? '正在读词表…'
+              : '我加的 ' + (custom.hard.length + custom.soft.length) + ' 条 · 内置生效 ' + (words.hard.length + words.soft.length) + ' 条 · 已屏蔽 ' + (removed.hard.length + removed.soft.length) + ' 条'),
+          h('button', { type: 'button', className: 'bl-btn', disabled: loading, onClick: () => onAction('reload') }, '刷新'),
+          h('button', { type: 'button', className: 'bl-btn', disabled: loading, onClick: () => onAction('reset') }, '恢复默认')),
+        h('div', { className: 'bl-w-msg' }, '这里改的词立刻生效：面板看弹幕、agent 读弹幕、命令行读弹幕，用的都是这一份。存在本机 data/danmaku-words.json，不入库。'),
+        error !== '' ? h('div', { className: 'bl-out bl-err' }, error) : null,
+        msg !== '' ? h('div', { className: 'bl-out' }, msg) : null,
+        renderMine('hard', '我加的硬噪音词（任何档都丢）', '按「包含」匹配：加了「忠诚」，「忠诚！」「忠诚啊」都会丢。'),
+        renderMine('soft', '我加的口头禅词（只有严格档才丢）', '按「包含」匹配。'),
+        renderBuiltIn(),
+        renderRemoved(),
+      )
+    }
+
     function BiliPage() {
       const [tab, setTab] = useState('feed')
       const [query, setQuery] = useState('')
@@ -257,6 +462,16 @@ window.__ModuleLoader__.load({
       const [activityError, setActivityError] = useState('')
       // 弹幕过滤档位：auto(默认) / strict / off
       const [dmFilter, setDmFilter] = useState('auto')
+      // 过滤词表（面板里增删改的那一份）
+      const [words, setWords] = useState({ hard: [], soft: [], custom: { hard: [], soft: [] }, removed: { hard: [], soft: [] }, builtIn: true, updatedAt: '' })
+      const [wordsLoading, setWordsLoading] = useState(false)
+      const [wordsError, setWordsError] = useState('')
+      const [wordsMsg, setWordsMsg] = useState('')
+      const [wordsTier, setWordsTier] = useState('hard')
+      const [wordsNewHard, setWordsNewHard] = useState('')
+      const [wordsNewSoft, setWordsNewSoft] = useState('')
+      const [wordsEditOld, setWordsEditOld] = useState('')
+      const [wordsEditNew, setWordsEditNew] = useState('')
 
       const loadActivity = useCallback(async () => {
         setActivityLoading(true)
@@ -285,6 +500,59 @@ window.__ModuleLoader__.load({
         }
       }, [])
 
+      const loadWords = useCallback(async () => {
+        setWordsLoading(true)
+        setWordsError('')
+        try {
+          const value = await callWords()
+          setWords(packWords(value))
+        } catch (problem) {
+          setWordsError(String(problem?.message ?? problem))
+        } finally {
+          setWordsLoading(false)
+        }
+      }, [])
+
+      const wordsAction = useCallback(async (action, tier, word) => {
+        setWordsLoading(true)
+        setWordsError('')
+        setWordsMsg('')
+        try {
+          let value
+          if (action === 'reload') {
+            value = await callWords()
+            setWordsMsg('已刷新。')
+          } else if (action === 'reset') {
+            value = await mutateWords({ action: 'reset' })
+            setWordsMsg(String(value?.message ?? '已恢复默认。'))
+          } else if (action === 'add') {
+            value = await mutateWords({ action: 'add', tier, word: String(word ?? '').trim() })
+            if (tier === 'soft') setWordsNewSoft('')
+            else setWordsNewHard('')
+            setWordsMsg(String(value?.message ?? '已加入。'))
+          } else if (action === 'remove') {
+            value = await mutateWords({ action: 'remove', tier, word: String(word ?? '').trim() })
+            setWordsMsg(String(value?.message ?? '已删除。'))
+          } else if (action === 'restore') {
+            value = await mutateWords({ action: 'add', tier, word: String(word ?? '').trim() })
+            setWordsMsg(String(value?.message ?? '已恢复。'))
+          } else if (action === 'edit') {
+            value = await mutateWords({ action: 'edit', tier, word: String(word ?? '').trim(), next: String(wordsEditNew ?? '').trim() })
+            setWordsEditOld('')
+            setWordsEditNew('')
+            setWordsMsg(String(value?.message ?? '已改。'))
+          } else {
+            setWordsError('不认识的操作：' + action)
+            return
+          }
+          setWords(packWords(value))
+        } catch (problem) {
+          setWordsError(String(problem?.message ?? problem))
+        } finally {
+          setWordsLoading(false)
+        }
+      }, [wordsEditOld, wordsEditNew])
+
       const pick = useCallback((next) => {
         setTab(next)
         const found = TABS.find((item) => item.id === next)
@@ -293,8 +561,12 @@ window.__ModuleLoader__.load({
           loadActivity()
           return
         }
+        if (found.words === true) {
+          loadWords()
+          return
+        }
         run(found.args())
-      }, [run, loadActivity])
+      }, [run, loadActivity, loadWords])
 
       useEffect(() => {
         run(TABS[0].args())
@@ -390,7 +662,29 @@ window.__ModuleLoader__.load({
               error: activityError,
               onRefresh: loadActivity,
             })
-            : h('div', { className: 'bl-out' }, loading ? '正在取…' : (text === '' ? '（还没有内容）' : text))))
+            : tab === 'words'
+              ? h(WordsView, {
+                state: {
+                  words,
+                  loading: wordsLoading,
+                  error: wordsError,
+                  msg: wordsMsg,
+                  tier: wordsTier,
+                  newHard: wordsNewHard,
+                  newSoft: wordsNewSoft,
+                  editOld: wordsEditOld,
+                  editNew: wordsEditNew,
+                },
+                onChange: (patch) => {
+                  if (patch.newHard !== undefined) setWordsNewHard(patch.newHard)
+                  if (patch.newSoft !== undefined) setWordsNewSoft(patch.newSoft)
+                  if (patch.tier !== undefined) setWordsTier(patch.tier)
+                  if (patch.editOld !== undefined) setWordsEditOld(patch.editOld)
+                  if (patch.editNew !== undefined) setWordsEditNew(patch.editNew)
+                },
+                onAction: wordsAction,
+              })
+              : h('div', { className: 'bl-out' }, loading ? '正在取…' : (text === '' ? '（还没有内容）' : text))))
     }
 
     function BiliIcon() {
@@ -417,7 +711,7 @@ window.__ModuleLoader__.load({
           key: PANEL_ID,
         }, BiliPage))
       },
-      __internals: { BiliPage, BiliIcon, PANEL_ID, call },
+      __internals: { BiliPage, BiliIcon, PANEL_ID, call, callWords, mutateWords, WordsView },
     }
   },
 })

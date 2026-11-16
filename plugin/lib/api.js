@@ -7,15 +7,18 @@
  * 安全边界：
  *   - 命令白名单（ALLOWED），不接受任意参数拼命令，只接受字符串数组；
  *   - 只信任回环/同源请求（isTrustedRequest），挡掉跨站；
- *   - 不提供任何写操作入口。
+ *   - 唯一的写入口是本机的弹幕过滤词表（/dsh-bilibili/api/words），不碰 B 站账号。
  */
 import { spawn } from 'node:child_process'
 import { dirname } from 'node:path'
 import { readActivity } from './activity.js'
+import { readWords, updateWords } from './words.js'
 
 export const API_PATH = '/dsh-bilibili/api'
 /** 足迹接口：只读本机日志，给面板显示「七七的足迹」。 */
 export const ACTIVITY_PATH = `${API_PATH}/activity`
+/** 弹幕过滤词表接口：GET 读，POST 改（add / remove / edit / reset）。 */
+export const WORDS_PATH = `${API_PATH}/words`
 
 /** 前端可调用的只读命令。 */
 const ALLOWED = new Set(['search', 'info', 'comments', 'feed', 'dynamic', 'history', 'hot', 'rank', 'up', 'me', 'article', 'subtitle', 'danmaku', 'chapters'])
@@ -32,6 +35,13 @@ export function mountApi(webServer, options = {}) {
     path: API_PATH,
     handler: (req, res) => {
       const url = String(req?.url ?? '')
+      if (url.includes('/words')) {
+        handleWords(req, res, script, log).catch((error) => {
+          log('warn', `词表接口异常：${message(error)}`)
+          sendJson(res, 500, { ok: false, error: { code: 'internal', message: message(error) } })
+        })
+        return
+      }
       if (url.includes('/activity')) {
         handleActivity(req, res, script, log).catch((error) => {
           log('warn', `足迹接口异常：${message(error)}`)
@@ -62,6 +72,30 @@ async function handleActivity(req, res, script, log) {
   const items = readActivity(script, limit)
   log('info', `api activity ${items.length} 条`)
   sendJson(res, 200, { ok: true, value: { items } })
+}
+
+/** 弹幕过滤词表：GET 读，POST 改。只碰本机 data/danmaku-words.json，不碰 B 站。 */
+async function handleWords(req, res, script, log) {
+  if (!isTrustedRequest(req)) {
+    sendJson(res, 403, { ok: false, error: { code: 'forbidden', message: '请求来源不受信任' } })
+    return
+  }
+  const method = String(req.method ?? 'GET').toUpperCase()
+  if (method === 'GET' || method === 'HEAD') {
+    const value = readWords(script)
+    log('info', `api words 读 ${value.hard.length + value.soft.length} 条`)
+    sendJson(res, 200, { ok: true, value })
+    return
+  }
+  if (method !== 'POST') {
+    res.writeHead(405, { allow: 'GET, POST' })
+    res.end()
+    return
+  }
+  const body = await readJsonBody(req)
+  const result = updateWords(script, body)
+  if (result.ok === true) log('info', `api words ${String(body?.action ?? '')} ${result.value?.message ?? ''}`)
+  sendJson(res, result.ok === true ? 200 : 400, result)
 }
 
 function clampLimit(url) {
