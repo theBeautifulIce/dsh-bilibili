@@ -124,6 +124,44 @@ node bili.mjs danmaku BV19uW76YE7B --n 20 --segments 20
 
 2026-11-10 13:29 实测：activity/tool 两个测试文件全部通过。
 
+## 暂停点（2026-11-16 18:19，用户喊停在这里）
+
+弹幕去噪**主体已经做完并提交**（commit 12ab638），四个测试全绿，CLI 三档实跑通过。
+剩下的是「再补几条规则，把漏网的笑声变体也挡掉」，规则候选已经用真实语料量化过，**还没写进代码**。
+
+### 已完成并验证
+
+- node bili.mjs danmaku BV19uW76YE7B --n 45 --segments 20 --filter auto|strict|off 三档输出都对：auto 留 1341 / 丢 955；strict 留 923 / 丢 1373；off 留 2296。
+- 四个测试 exit=0：danmaku-filter / resolver / activity / tool。
+- **插件侧还没生效**：DSH 主进程 PID 3020 启动于 17:34:19，早于本轮改动（index.js 18:05、client.js 18:03、activity.js 18:03、bili.mjs 17:58），所以 tools.bili_danmaku({filter:strict}) 现在返回的还是 auto 结果。**要重启 DSH 才验得到 filter 参数**（GUI 端口也会换，上次 63401）。
+- 顺带确认：/x/web-interface/view 的 subtitle.list 为空 = 服务端真没生成字幕，不是解析器的锅。同话题别的视频（BV1a2xU6xEqe 有 6 条 ai-* 轨、BV16f42117fC 有 1 条 ai-zh）用 resolver 实测能正常取到转写，说明解析链本身是好的。
+
+### 待补的规则候选（都在 BV19uW76YE7B 的 2296 条真实语料上量化过，基准是 auto kept=1341）
+
+| 候选规则 | auto 上新增命中 | 全量命中 | 误伤检查 |
+| --- | --- | --- | --- |
+| A 扩展 laugh：剥掉数字/表情/填充字后整条仍是笑声（「和哈哈哈哈…」「6666哈哈哈哈哈」「诶嘿？」） | 3 | 279（unique 28） | 带正文的「这不是常规操作吗？哈哈哈哈哈哈」不判 laugh，通过 |
+| B 单字符重复 >=4（「喂喂喂喂喂」「诶诶诶诶诶」） | 2 | 218（unique 26） | 只在整条同一字符时命中，通过 |
+| C 复合刷屏标记（打卡观看/慕名而来/前排出售/沙发预定/缓存警告/正在缓存/开始缓存/一键三连/点赞投币 等） | 3 | 5 | 只认长标记词；短词「打卡」不单列，避免误伤「他每天打卡健身」 |
+| D UP 名 + 问候词（马督工/老马 + 加油/支持/精彩/欢迎/恭喜 等） | 8 | 308（unique 41） | **有误伤风险**（「来了来了」「精彩」「支持」这类），要收窄再用 |
+
+### 调 minLen 的代价（供取舍）
+
+| 档位 | 留下 | 新增丢弃 |
+| --- | --- | --- |
+| auto minLen=3（现状） | 1341 | — |
+| auto minLen=4 | 1226 | 多丢 184 条 |
+| auto minLen=5 | 1058 | 多丢 283 条，会误伤「太直接了？」「遥遥领先！」「记录在案！」「懂你意思。」「钱从哪来？」 |
+
+=> 提高 minLen 能省上下文，但会砍掉有信息量的短句，**建议别动 minLen，靠 A/B/C 三条规则补**。
+
+### 继续时的做法
+
+1. 在 danmaku-filter.mjs 里加 A/B/C 三条规则（新增噪音标签，如 laugh2 / repeatChar / spam，并在 bili.mjs 的 NOISE_LABEL 里加中文标签：笑声变体 / 字符刷屏 / 刷屏标记）。
+2. test/danmaku-filter.test.mjs 补断言（三条规则各自的正例 + 不误伤的反例）。
+3. 重跑 node bili.mjs danmaku BV19uW76YE7B --n 60 --segments 20 --filter auto，确认「和哈哈哈哈…」类消失、正文讨论还在；重测三档条数并更新本文件与 README 里的数字。
+4. 提交后**重启 DSH**，再用 POST http://127.0.0.1:<新端口>/dsh-bilibili/api 加 args 数组测 danmaku 带 --filter strict，确认插件层 filter 真的生效。
+
 ## 还没做的
 
 - 足迹目前只在工具调用时产生。如果主人想连「我读了面板里打开的内容」也算，那是另一个口径，得先跟他确认。
