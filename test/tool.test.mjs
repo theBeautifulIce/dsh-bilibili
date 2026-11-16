@@ -46,8 +46,9 @@ const ctx = {
 
 await apply(ctx, { scriptPath: SCRIPT })
 
-check('注册了 12 个只读工具', tools.size === 12, String(tools.size))
+check('注册了 13 个只读工具', tools.size === 13, String(tools.size))
 check('有 bili_search', tools.has('bili_search'))
+check('有 bili_danmaku', tools.has('bili_danmaku'))
 
 const before = existsSync(activityFile(SCRIPT)) ? readActivity(SCRIPT, 500).length : 0
 const result = await tools.get('bili_search').execute({ query: '影之刃零', n: 3 })

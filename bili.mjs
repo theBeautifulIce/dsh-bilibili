@@ -15,7 +15,11 @@
 //   feed [--n 20]              首页推荐（登录）
 //   dynamic [--n 20]           关注动态（登录）
 //   history [--n 20]           观看历史（登录）
-//   subtitle <bvid>            字幕文本（登录）
+//   subtitle <bvid>            视频内容：字幕轨→AI总结→弹幕→章节（登录）
+//                              [--chars N] [--mode auto|transcript|summary|both]
+//                              [--source auto|subtitle|conclusion|danmaku|chapters] [--max-tries N]
+//   danmaku <bvid>             弹幕（观众评论） [--n N] [--segments N]
+//   chapters <bvid>            章节
 //   playurl <bvid> [--qn 80]   播放地址
 import fs from 'node:fs';
 import path from 'node:path';
@@ -23,6 +27,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { execFile } from 'node:child_process';
+import { createResolver } from './subtitle-resolver.mjs';
 
 const require = createRequire(import.meta.url);
 const qrcode = require('./vendor/qrcode.js');
@@ -423,35 +428,161 @@ async function cmdHistory(argv) {
   if (j.code !== 0) return console.log('失败（需登录）: ' + j.message);
   console.log('# 观看历史');
   for (const h of (j.data?.list || [])) {
-    console.log(`- ${new Date(h.view_at * 1000).toISOString().slice(0, 16)} ${h.title} ${h.bvid ? `[${h.bvid}]` : ''} 进度 ${dur(h.progress)} / ${dur(h.duration)}`);
+    // bvid 在 history 子对象里，不在顶层（老代码读顶层，所以一直是 undefined）
+    const hb = h.history?.bvid || h.bvid || '';
+    console.log(`- ${new Date(h.view_at * 1000).toISOString().slice(0, 16)} ${h.title} ${hb ? `[${hb}]` : ''} 进度 ${dur(h.progress)} / ${dur(h.duration)}`);
   }
+}
+
+// ---------- 内容解析链：字幕轨 → AI 总结 → 弹幕 → 章节 ----------
+// 抓取和校验逻辑都在 subtitle-resolver.mjs 里（那边知道 player/v2 会返回诱饵字幕轨），
+// 这里只负责把结果打印成人能读的样子。
+const resolver = createResolver({ readCookieHeader: () => cookieHeader(loadCookies()) });
+
+const SUBTITLE_MODES = new Set(['auto', 'transcript', 'summary', 'both']);
+const SUBTITLE_SOURCES = new Set(['auto', 'subtitle', 'conclusion', 'danmaku', 'chapters']);
+
+/** 秒数 -> 00:29 这种对齐的时间戳（大纲、章节用；转写行用 dur() 的 m:ss）。 */
+const clock = (s) => {
+  const n = Number(s);
+  const v = Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
+  return String(Math.floor(v / 60)).padStart(2, '0') + ':' + String(v % 60).padStart(2, '0');
+};
+
+function sourceLabel(block) {
+  if (block.kind === 'subtitle') return block.isAi ? '字幕轨（AI 自动生成）' : '字幕轨（UP 上传）';
+  if (block.kind === 'danmaku') return '弹幕（观众评论，非视频口播）';
+  if (block.kind === 'conclusion') return 'AI 总结';
+  if (block.kind === 'chapters') return '章节';
+  return '无';
+}
+
+function printHead(meta, labels) {
+  console.log('# ' + (meta.title || '(无标题)'));
+  console.log('bvid ' + meta.bvid + ' | UP ' + (meta.owner || '?') + ' | 时长 ' + dur(meta.duration || 0) + ' | 来源 ' + labels.join(' + '));
+}
+
+function printEmpty(meta, note) {
+  console.log('# ' + (meta.title || '(无标题)'));
+  console.log('bvid ' + meta.bvid + ' | UP ' + (meta.owner || '?') + ' | 时长 ' + dur(meta.duration || 0) + ' | 来源 无');
+  console.log(note);
+  if (meta.desc) console.log('简介: ' + meta.desc);
+}
+
+/** 打印带时间戳的文本行（转写、弹幕共用），超预算就截断。 */
+function printTimed(lines, maxChars, unit) {
+  let used = 0;
+  for (const line of lines) {
+    const row = '[' + dur(Math.floor(Number(line.from) || 0)) + '] ' + line.content;
+    if (used + row.length > maxChars) { console.log('…（共 ' + lines.length + ' ' + unit + '，已截断）'); return; }
+    console.log(row);
+    used += row.length + 1;
+  }
+}
+
+function printBlock(block, maxChars, skipLines) {
+  if (block.kind === 'subtitle') {
+    console.log('字幕轨: ' + block.lan + '(' + (block.lanDoc || '') + ')');
+    printTimed(block.lines || [], maxChars, '行');
+    return;
+  }
+  if (block.kind === 'conclusion') {
+    if (block.summary) console.log('AI 总结: ' + block.summary);
+    if ((block.outline || []).length) {
+      console.log('大纲:');
+      for (const o of block.outline) console.log('- ' + clock(o.timestamp) + ' ' + (o.title || ''));
+    }
+    // AI 总结自带一份转写；已经有字幕轨了就别把同一段话打两遍。
+    if (!skipLines && (block.lines || []).length) printTimed(block.lines, maxChars, '行');
+    return;
+  }
+  if (block.kind === 'danmaku') {
+    console.log('弹幕条数: ' + block.count);
+    printTimed(block.lines || [], maxChars, '条');
+    return;
+  }
+  if (block.kind === 'chapters') {
+    console.log('章节:');
+    for (const c of (block.chapters || [])) console.log('- ' + clock(c.from) + '-' + clock(c.to) + ' ' + (c.content || ''));
+  }
+}
+
+/** av 号换 bvid；其它原样返回。 */
+async function resolveBvid(id) {
+  if (/^av\d+$/i.test(id)) {
+    const j = await api('https://api.bilibili.com/x/web-interface/view?aid=' + id.slice(2));
+    return j?.data?.bvid || id;
+  }
+  return id;
+}
+
+/** 空结果时要说清是「这条链没取到」，别让人以为整个视频都没内容。 */
+function emptyNote(mode, source) {
+  if (source === 'danmaku') return '这个视频没有弹幕。';
+  if (source === 'chapters') return '这个视频没有章节信息。';
+  if (source === 'conclusion') return '服务端没有可用的 AI 总结（这个功能有账号级额度限制，也可能这个视频不支持）。';
+  if (source === 'subtitle') return '服务端没有字幕轨（这个视频没配字幕，AI 字幕也没生成）。';
+  if (mode === 'summary') return '服务端没有可用的 AI 总结（这个功能有账号级额度限制，也可能这个视频不支持）。';
+  if (mode === 'transcript') return '服务端没有字幕轨（这个视频没配字幕，AI 字幕也没生成）。';
+  return '服务端没有字幕轨，也没有弹幕或章节可用。';
 }
 
 async function cmdSubtitle(argv) {
   const id = argv._[0];
   if (!id) return console.log('需要 bvid/av 号');
-  const v = await api(/^av\d+$/i.test(id) ? `https://api.bilibili.com/x/web-interface/view?aid=${id.slice(2)}` : `https://api.bilibili.com/x/web-interface/view?bvid=${id}`);
-  if (v.code !== 0) return console.log('失败: ' + v.message + ' (code ' + v.code + ')');
-  const { bvid, aid, cid } = v.data;
-  // 先走 wbi，失败再退回不带 wbi 的 player/v2（两条路都试，才看得出是接口改了还是没字幕）
-  let j = await api(await signWbi('https://api.bilibili.com/x/player/wbi/v2', { bvid, cid }));
-  if (j.code !== 0) j = await api(`https://api.bilibili.com/x/player/v2?bvid=${bvid}&cid=${cid}&aid=${aid ?? ''}`);
-  if (j.code !== 0) return console.log(`字幕接口失败: ${j.message} (code ${j.code})`);
-  const subs = j.data?.subtitle?.subtitles || [];
-  if (!subs.length) return console.log('该视频没有字幕轨（B 站 CC 字幕多数只有 UP 上传或 AI 字幕的才有；需要登录且视频开了字幕）');
-  console.log('字幕轨: ' + subs.map((s) => `${s.lan}(${s.lan_doc})`).join(' / '));
-  const url = subs[0].subtitle_url?.startsWith('//') ? 'https:' + subs[0].subtitle_url : subs[0].subtitle_url;
-  const body = await api(url);
-  const lines = body.body || [];
-  const max = Number(argOf(argv, '--chars', 8000));
-  let used = 0;
-  for (const line of lines) {
-    const row = `[${dur(Math.floor(line.from))}] ${line.content}`;
-    if (used + row.length > max) { console.log(`…（共 ${lines.length} 行，已截断）`); break; }
-    console.log(row);
-    used += row.length + 1;
+  const rawMode = argOf(argv, '--mode', 'auto');
+  const rawSource = argOf(argv, '--source', 'auto');
+  const mode = SUBTITLE_MODES.has(rawMode) ? rawMode : 'auto';
+  const source = SUBTITLE_SOURCES.has(rawSource) ? rawSource : 'auto';
+  const maxChars = Math.max(500, Math.min(Number(argOf(argv, '--chars', 8000)) || 8000, 20000));
+  const maxTries = Math.max(1, Math.min(Number(argOf(argv, '--max-tries', 10)) || 10, 30));
+  const bvid = await resolveBvid(id);
+  const r = await resolver.resolve(bvid, { mode, source, maxTries });
+  if (!r.ok) {
+    if (!r.meta) return console.log('失败: ' + (r.reason || '取不到视频信息'));
+    return printEmpty(r.meta, emptyNote(mode, source));
+  }
+  printHead(r.meta, r.blocks.map(sourceLabel));
+  const hasSubtitle = r.blocks.some((b) => b.kind === 'subtitle');
+  for (const block of r.blocks) {
+    if (r.blocks.length > 1) console.log('');
+    printBlock(block, maxChars, hasSubtitle);
   }
 }
+
+async function cmdDanmaku(argv) {
+  const id = argv._[0];
+  if (!id) return console.log('需要 bvid/av 号');
+  const n = Math.max(1, Math.min(Number(argOf(argv, '--n', 50)) || 50, 200));
+  const segments = Math.max(1, Math.min(Number(argOf(argv, '--segments', 10)) || 10, 20));
+  const bvid = await resolveBvid(id);
+  const r = await resolver.resolve(bvid, { mode: 'auto', source: 'danmaku', segments });
+  if (!r.ok) {
+    if (!r.meta) return console.log('失败: ' + (r.reason || '取不到视频信息'));
+    return printEmpty(r.meta, '这个视频没有弹幕。');
+  }
+  const block = r.blocks[0];
+  printHead(r.meta, [sourceLabel(block)]);
+  console.log('弹幕条数: ' + block.count);
+  const all = block.lines || [];
+  const shown = all.slice(0, n);
+  for (const line of shown) console.log('[' + dur(Math.floor(Number(line.from) || 0)) + '] ' + line.content);
+  if ((block.count || 0) > shown.length) console.log('…（共 ' + block.count + ' 条，已显示前 ' + shown.length + ' 条）');
+}
+
+async function cmdChapters(argv) {
+  const id = argv._[0];
+  if (!id) return console.log('需要 bvid/av 号');
+  const bvid = await resolveBvid(id);
+  const r = await resolver.resolve(bvid, { mode: 'auto', source: 'chapters' });
+  if (!r.ok) {
+    if (!r.meta) return console.log('失败: ' + (r.reason || '取不到视频信息'));
+    return printEmpty(r.meta, '这个视频没有章节信息。');
+  }
+  printHead(r.meta, [sourceLabel(r.blocks[0])]);
+  printBlock(r.blocks[0], 20000);
+}
+
 
 async function cmdPlayurl(argv) {
   const id = argv._[0];
@@ -480,7 +611,7 @@ async function main() {
   const rest = raw.slice(1);
   const positional = rest.filter((a) => !a.startsWith('--'));
   const argv = { raw, _: positional, indexOf: (x) => raw.indexOf(x) };
-  const table = { login: cmdLogin, me: cmdMe, search: cmdSearch, info: cmdInfo, hot: cmdHot, rank: cmdRank, comments: cmdComments, up: cmdUp, feed: cmdFeed, dynamic: cmdDynamic, history: cmdHistory, subtitle: cmdSubtitle, article: cmdArticle, playurl: cmdPlayurl };
+  const table = { login: cmdLogin, me: cmdMe, search: cmdSearch, info: cmdInfo, hot: cmdHot, rank: cmdRank, comments: cmdComments, up: cmdUp, feed: cmdFeed, dynamic: cmdDynamic, history: cmdHistory, subtitle: cmdSubtitle, danmaku: cmdDanmaku, chapters: cmdChapters, article: cmdArticle, playurl: cmdPlayurl };
   const fn = table[cmd];
   if (!fn) { console.log('commands: ' + Object.keys(table).join(', ')); process.exit(1); }
   await fn({ ...argv, _: positional, indexOf: (x) => raw.indexOf(x) });

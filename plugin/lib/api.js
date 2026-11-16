@@ -18,7 +18,7 @@ export const API_PATH = '/dsh-bilibili/api'
 export const ACTIVITY_PATH = `${API_PATH}/activity`
 
 /** 前端可调用的只读命令。 */
-const ALLOWED = new Set(['search', 'info', 'comments', 'feed', 'dynamic', 'history', 'hot', 'rank', 'up', 'me', 'article', 'subtitle'])
+const ALLOWED = new Set(['search', 'info', 'comments', 'feed', 'dynamic', 'history', 'hot', 'rank', 'up', 'me', 'article', 'subtitle', 'danmaku', 'chapters'])
 
 const MAX_ARGS = 10
 const ARG_PATTERN = /^[\w\u4e00-\u9fa5 ./:-]{1,120}$/u

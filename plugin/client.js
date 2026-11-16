@@ -311,9 +311,9 @@ window.__ModuleLoader__.load({
         const id = openId.trim()
         if (id === '') return
         setTab(kind)
-        run(kind === 'article'
-          ? ['article', id, '--chars', '6000']
-          : ['subtitle', id, '--chars', '8000'])
+        if (kind === 'article') run(['article', id, '--chars', '6000'])
+        else if (kind === 'danmaku') run(['danmaku', id, '--n', '50'])
+        else run(['subtitle', id, '--chars', '8000'])
       }, [openId, run])
 
       const copy = useCallback(async () => {
@@ -330,7 +330,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'bl-wrap' },
           h('div', { className: 'bl-head' },
             h('div', { className: 'bl-title' }, 'B站'),
-            h('div', { className: 'bl-hint' }, '只读：推荐/动态/历史/热门/排行、视频与专栏搜索、专栏正文、视频字幕、评论。不会留言、不会点赞。「七七的足迹」能看到我看过什么。')),
+            h('div', { className: 'bl-hint' }, '只读：推荐/动态/历史/热门/排行、视频与专栏搜索、专栏正文、视频字幕、弹幕、评论。不会留言、不会点赞。「七七的足迹」能看到我看过什么。')),
           h('div', { className: 'bl-tabs' },
             TABS.map((item) => h('button', {
               key: item.id,
@@ -369,7 +369,8 @@ window.__ModuleLoader__.load({
               onKeyDown: (event) => { if (event.key === 'Enter') open(/^\s*(cv)?\d{5,}/i.test(openId) ? 'article' : 'subtitle') },
             }),
             h('button', { type: 'button', className: 'bl-btn', disabled: loading || openId.trim() === '', onClick: () => open('article') }, '看专栏'),
-            h('button', { type: 'button', className: 'bl-btn', disabled: loading || openId.trim() === '', onClick: () => open('subtitle') }, '看字幕')),
+            h('button', { type: 'button', className: 'bl-btn', disabled: loading || openId.trim() === '', onClick: () => open('subtitle') }, '看字幕'),
+            h('button', { type: 'button', className: 'bl-btn', disabled: loading || openId.trim() === '', onClick: () => open('danmaku') }, '看弹幕')),
           error !== '' ? h('div', { className: 'bl-out bl-err' }, error) : null,
           tab === 'activity'
             ? h(ActivityView, {

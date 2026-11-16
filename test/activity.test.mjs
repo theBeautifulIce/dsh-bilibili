@@ -57,6 +57,17 @@ const ARTICLE = `写插件的日常
 
 const ME = `已登录: 缘暗丹绿 (mid 4331083) 等级 6 硬币 3631.7 会员 1`
 
+// 新排版：首行是「# 视频标题」，第二行是元信息。
+const SUBTITLE_NEW = `# 深度解析Cloud桌面端11章节功能
+bvid BV1vmWJ6LEmW | UP 缘暗丹绿 | 时长 33:34 | 来源 字幕轨（AI 自动生成）
+字幕轨: ai-zh(中文)
+[0:00] 你对cloud code的认识可能已经过时了`
+
+const DANMAKU = `# 深度解析Cloud桌面端11章节功能
+bvid BV1vmWJ6LEmW | UP 缘暗丹绿 | 时长 33:34 | 来源 弹幕（观众评论，非视频口播）
+弹幕条数: 2008
+[2:40] 给猪吓一跳哈哈哈`
+
 console.log('解析：')
 const hot = summarize('bili_hot', {}, HOT)
 check('热门抽出 3 条', hot.items.length === 3, JSON.stringify(hot.items))
@@ -94,6 +105,14 @@ check('专栏目标=cv 号', art.target === 'cv53684301')
 
 const me = summarize('bili_me', {}, ME)
 check('账号行=登录信息', me.title.startsWith('已登录'), me.title)
+
+const sub = summarize('bili_subtitle', { bvid: 'BV1vmWJ6LEmW' }, SUBTITLE_NEW)
+check('字幕目标=BV', sub.target === 'BV1vmWJ6LEmW', sub.target)
+check('字幕标题=视频标题', sub.title === '深度解析Cloud桌面端11章节功能', sub.title)
+
+const dm = summarize('bili_danmaku', { bvid: 'BV1vmWJ6LEmW' }, DANMAKU)
+check('弹幕目标=BV', dm.target === 'BV1vmWJ6LEmW', dm.target)
+check('弹幕标题=视频标题', dm.title === '深度解析Cloud桌面端11章节功能', dm.title)
 
 console.log('写读往返：')
 const tmp = mkdtempSync(join(tmpdir(), 'dshbili-act-'))

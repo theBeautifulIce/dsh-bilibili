@@ -4,7 +4,7 @@
 
 ## 这个仓库是干什么的
 
-给 DSH 的 agent 一双看 B 站的眼睛：12 个只读工具（搜索、详情、评论、推荐、动态、历史、热门、排行、UP 投稿、专栏、字幕、账号）＋ 一个侧边栏面板。**只读**：不点赞、不投币、不收藏、不转发、不留言、不发弹幕。
+给 DSH 的 agent 一双看 B 站的眼睛：13 个只读工具（搜索、详情、评论、推荐、动态、历史、热门、排行、UP 投稿、专栏、字幕、弹幕、账号）＋ 一个侧边栏面板。**只读**：不点赞、不投币、不收藏、不转发、不留言、不发弹幕。
 
 抓取逻辑全在 `bili.mjs`，工具与面板共用它，所以两边看到的内容必然一致。
 
@@ -39,21 +39,51 @@
 6. 测试：`test/activity.test.mjs`（27 项断言）、`test/tool.test.mjs`（端到端，假 ctx 真跑工具）。
 7. 文档：`README.md`、`plugin/README.md`、本文件、`codebasemap.md`。
 
+## 本轮做完了什么（2026-11-16 AI 字幕链路）
+
+主人要求：「做下技术探索……如果是视频没有配字幕的话，你无法正常获取视频内容，现在 B 站有 AI 字幕功能，你看能否从这里进行功能上的补充」→「那就一并优化掉吧」。
+
+于是把探索结论整个落进实现：
+
+1. **`subtitle-resolver.mjs`（新）** —— 视频内容解析链，四级降级：
+   - `trySubtitle`：先取 `/x/web-interface/view` 的 `subtitle.list`（权威 id_str），再轮询 `/x/player/v2`，**只接受 id_str 对得上且 subtitle_url 非空的那条**。
+   - `tryConclusion`：wbi 签名调 `/x/web-interface/view/conclusion/get`（AI 总结 + 大纲 + 转写）。
+   - `tryDanmaku`：`/x/v2/dm/web/seg.so` 分段拉 protobuf（**content 是第 7 号字段**）。
+   - `tryChapters`：`/x/player/v2` 的 `view_points`。
+   - `resolve(bvid, {mode, source, maxTries, segments})` 返回 `blocks[]`，每个块带 `kind`，由 bili.mjs 决定排版。
+   - **铁律**：view 的字幕轨列表为空时，player/v2 返回的轨一条都不许收（100% 是诱饵）。
+2. **`bili.mjs`** —— 新增 `subtitle`（--chars/--mode/--source/--max-tries）、`danmaku`（--n/--segments）、`chapters` 三个命令；修了 `cmdHistory` 的老 bug（bvid 其实在 `h.history.bvid`，原来恒为 undefined）。
+3. **`plugin/`** —— 工具 12→13（新增 `bili_danmaku`），`bili_subtitle` 加 mode/source 参数；api.js 白名单加 danmaku/chapters；activity.js 加动作与新排版解析；client.js 加「看弹幕」按钮。
+4. **`subtitle-research.md`（新）** —— 完整探索报告：覆盖率、AI 字幕命中率、串台实测、四级链设计、限制。
+
+### 实测（2026-11-16）
+
+- `BV1FTW56MEUe`：字幕轨 ai-zh 316 行（731ms）；弹幕 1876 条；无章节。
+- `BV1E7wtzaEdq`（服务端确实没字幕轨）：auto 模式兜底到弹幕 3052 条。
+- AI 总结接口：未签名 -403；wbi 签名后 code=0 但内容为空（账号级额度退化）→ **只能当加分项，不能当主路径**。
+- 字幕轨覆盖率 67.7%；含弹幕的内容覆盖 95.4%。
+
 ## 怎么验
 
 ```powershell
 cd D:\aboutAI\dsh-bilibili
-node test/activity.test.mjs    # 解析/写读/接口
-node test/tool.test.mjs        # 端到端：会真跑一次搜索，并往 data/activity.jsonl 追一条
-node bili.mjs hot --n 3        # 直接看脚本（pwsh 里先 $env:NO_PROXY='*'）
+node test/resolver.test.mjs    # 解析链（假 fetch，不联网）
+node test/activity.test.mjs    # 足迹
+node test/tool.test.mjs        # 端到端
+node bili.mjs subtitle BV1FTW56MEUe --chars 500
+node bili.mjs danmaku BV1FTW56MEUe --n 20
 ```
 
-2026-11-10 13:29 实测：两个测试文件全部通过；端到端那条足迹内容正确（工具 bili_search、动作 搜索、目标 影之刃零、3 条条目、860ms）。
+## 怎么验（旧）
+
+2026-11-10 13:29 实测：activity/tool 两个测试文件全部通过。
 
 ## 还没做的
 
-- **重启 DSH 后**主人才能在面板里看到「七七的足迹」页签。重启会短暂断掉 QQ 通道；按守则，重启后一次性唤醒排在 **2 分钟后**。
+- **重启 DSH 后**本轮改动才生效（13 个工具 + 面板「看弹幕」按钮）。重启会短暂断掉 QQ 通道；按守则，重启后一次性唤醒排在 **2 分钟后**。
 - 足迹目前只在工具调用时产生。如果主人想连「我读了面板里打开的内容」也算，那是另一个口径，得先跟他确认。
+- AI 总结（conclusion）接口目前拿不到内容（账号级额度退化），代码路径已就绪但没验证过成功形态。
+- 弹幕 protobuf 解析只覆盖了 `content` 与 `progress`；颜色/字号等字段没读。
 
 ## 坑（改之前先看）
 
@@ -62,3 +92,8 @@ node bili.mjs hot --n 3        # 直接看脚本（pwsh 里先 $env:NO_PROXY='*'
 - `data/` 已 gitignore：cookies.json（真凭据）和 activity.jsonl 都不会入库。
 - 面板链接用 `target="_blank"`；若宿主拦住外链，改用「复制」兜底。
 - 宿主源码不可读（app.asar 打包），别指望能翻出 DSH 内部实现。
+- **`/x/player/wbi/v2` 硬封 -412**，任何签名/header 变体都失败，只能走无签名 `/x/player/v2`。
+- **`/x/player/v2` 返回跨视频共享的诱饵字幕轨**：同一视频连着请求会返回不同轨、不同内容（实测 6 次 5 错 1 对）。这不是缓存问题，加参数破坏缓存没用。
+- **弹幕 protobuf 的 content 是第 7 号字段**，按第 4 号解析会得到 0 条。
+- **AI 总结有账号级额度**，密集调用后静默退化成空内容，等 45s 不恢复。
+- 新排版首行固定是 `# 标题`，footprint 解析器（`plugin/lib/activity.js`）靠这个取标题；改排版要同步改它。

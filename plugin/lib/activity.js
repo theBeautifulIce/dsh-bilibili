@@ -24,6 +24,7 @@ export const ACTIONS = {
   bili_up: '看 UP 投稿',
   bili_article: '读专栏',
   bili_subtitle: '读字幕',
+  bili_danmaku: '读弹幕',
   bili_me: '查账号',
 }
 
@@ -107,6 +108,8 @@ export function summarize(tool, args = {}, text = '') {
     case 'bili_video':
     case 'bili_comments':
     case 'bili_subtitle':
+    case 'bili_danmaku':
+    case 'bili_chapters':
       target = String(args?.bvid ?? '')
       break
     case 'bili_article':
@@ -121,9 +124,10 @@ export function summarize(tool, args = {}, text = '') {
 
   if (tool === 'bili_video' || tool === 'bili_article' || tool === 'bili_me') {
     title = first.trim()
-  } else if (tool === 'bili_subtitle') {
-    const row = lines.find((line) => !/^字幕轨/.test(line) && line.trim() !== '' && !/^#/.test(line))
-    title = (row ?? '').trim().slice(0, 120)
+  } else if (tool === 'bili_subtitle' || tool === 'bili_danmaku' || tool === 'bili_chapters') {
+    // 新排版首行是「# 视频标题」，去掉 # 就是标题，不再猜「字幕轨」那一行。
+    const head = lines.find((line) => line.trim() !== '')
+    title = (head ?? '').trim().replace(/^#\s*/, '').slice(0, 120)
   } else if (tool === 'bili_comments') {
     title = target === '' ? '' : `${target} 的评论`
   }

@@ -1,11 +1,12 @@
 # dsh-bilibili
 
-给管家一双看 B 站的眼睛。**只读**：能搜索、看视频详情与评论、看首页推荐/热门/排行/关注动态/观看历史，不点赞、不投币、不收藏、不转发、不留言、不发弹幕。
+给管家一双看 B 站的眼睛。**只读**：能搜索、看视频详情与评论、看首页推荐/热门/排行/关注动态/观看历史、读视频内容（字幕/AI 总结/弹幕/章节），不点赞、不投币、不收藏、不转发、不留言、不发弹幕。
 
 ## 结构
 
 ```
 bili.mjs              实体都在这里：登录、抓取、打印（命令行可直接跑）
+subtitle-resolver.mjs  视频内容解析链：字幕轨 → AI 总结 → 弹幕 → 章节（防串台校验在这里）
 plugin/index.js       插件主体：注册只读工具 + 挂侧边栏接口 + 记足迹
 plugin/client.js      左侧边栏的「B站」图标和整页（无构建，浏览器直跑）
 plugin/lib/api.js     侧边栏接口 /dsh-bilibili/api（命令白名单 + 回环校验）与 /dsh-bilibili/api/activity（足迹）
@@ -25,6 +26,10 @@ data/activity.jsonl   足迹日志（agent 看过什么；.gitignore，不入库
 - 只写本机文件，不碰账号，不入库；超过 4MB 自动滚动一份旧的。
 - 改插件要重启 DSH 才生效（服务端代码与前端 bundle 都是启动时装载）。
 
+## 读视频内容（0.3.0 起）
+
+工具 `bili_subtitle` 按 **字幕轨 → AI 总结 → 弹幕 → 章节** 降级取内容；`bili_danmaku` 单独读弹幕。弹幕是观众留言不是口播，脚本会标明，agent 也不该把它当视频里说的话。
+
 ## 命令行
 
 ```
@@ -33,6 +38,8 @@ node D:\aboutAI\dsh-bilibili\bili.mjs me
 node D:\aboutAI\dsh-bilibili\bili.mjs feed --n 10
 node D:\aboutAI\dsh-bilibili\bili.mjs search 影之刃零 --n 10
 node D:\aboutAI\dsh-bilibili\bili.mjs info BV1xx411c7mD
+node D:\aboutAI\dsh-bilibili\bili.mjs subtitle BV1xx411c7mD   # 字幕→AI总结→弹幕→章节
+node D:\aboutAI\dsh-bilibili\bili.mjs danmaku BV1xx411c7mD --n 50
 ```
 
 在 DSH 的 pwsh 里跑必须先 `$env:NO_PROXY='*'`，否则请求会走代理失败。
@@ -46,6 +53,6 @@ node D:\aboutAI\dsh-bilibili\bili.mjs info BV1xx411c7mD
 
 ## 只读边界
 
-- 插件注册的工具与侧边栏接口都只暴露 GET 类读取命令（`search/info/comments/feed/dynamic/history/hot/rank/up/me`）；
+- 插件注册的工具与侧边栏接口都只暴露 GET 类读取命令（`search/info/comments/feed/dynamic/history/hot/rank/up/me/article/subtitle/danmaku/chapters`）；
 - 参数只接受字符串数组，且逐项做字符白名单校验，防命令注入；
 - 接口只信任回环/同源请求，挡掉跨站调用。
