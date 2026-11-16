@@ -255,6 +255,8 @@ window.__ModuleLoader__.load({
       const [activity, setActivity] = useState([])
       const [activityLoading, setActivityLoading] = useState(false)
       const [activityError, setActivityError] = useState('')
+      // 弹幕过滤档位：auto(默认) / strict / off
+      const [dmFilter, setDmFilter] = useState('auto')
 
       const loadActivity = useCallback(async () => {
         setActivityLoading(true)
@@ -312,9 +314,9 @@ window.__ModuleLoader__.load({
         if (id === '') return
         setTab(kind)
         if (kind === 'article') run(['article', id, '--chars', '6000'])
-        else if (kind === 'danmaku') run(['danmaku', id, '--n', '50'])
+        else if (kind === 'danmaku') run(['danmaku', id, '--n', '50', '--filter', dmFilter])
         else run(['subtitle', id, '--chars', '8000'])
-      }, [openId, run])
+      }, [openId, dmFilter, run])
 
       const copy = useCallback(async () => {
         try {
@@ -370,7 +372,16 @@ window.__ModuleLoader__.load({
             }),
             h('button', { type: 'button', className: 'bl-btn', disabled: loading || openId.trim() === '', onClick: () => open('article') }, '看专栏'),
             h('button', { type: 'button', className: 'bl-btn', disabled: loading || openId.trim() === '', onClick: () => open('subtitle') }, '看字幕'),
-            h('button', { type: 'button', className: 'bl-btn', disabled: loading || openId.trim() === '', onClick: () => open('danmaku') }, '看弹幕')),
+            h('button', { type: 'button', className: 'bl-btn', disabled: loading || openId.trim() === '', onClick: () => open('danmaku') }, '看弹幕'),
+            h('select', {
+              className: 'bl-input bl-type',
+              title: '弹幕过滤：丢掉哈哈、问号、666 这类没信息量的弹幕',
+              value: dmFilter,
+              onChange: (event) => setDmFilter(event.target.value),
+            },
+              h('option', { value: 'auto' }, '弹幕：过滤'),
+              h('option', { value: 'strict' }, '弹幕：严格'),
+              h('option', { value: 'off' }, '弹幕：原始'))),
           error !== '' ? h('div', { className: 'bl-out bl-err' }, error) : null,
           tab === 'activity'
             ? h(ActivityView, {

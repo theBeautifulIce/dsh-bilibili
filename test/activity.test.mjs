@@ -113,6 +113,14 @@ check('字幕标题=视频标题', sub.title === '深度解析Cloud桌面端11�
 const dm = summarize('bili_danmaku', { bvid: 'BV1vmWJ6LEmW' }, DANMAKU)
 check('弹幕目标=BV', dm.target === 'BV1vmWJ6LEmW', dm.target)
 check('弹幕标题=视频标题', dm.title === '深度解析Cloud桌面端11章节功能', dm.title)
+check('弹幕条数=2008', dm.total === 2008, String(dm.total))
+
+const dmFiltered = summarize('bili_danmaku', { bvid: 'BV1vmWJ6LEmW' }, `# 深度解析Cloud桌面端11章节功能
+bvid BV1vmWJ6LEmW | UP 缘暗丹绿 | 时长 33:34 | 来源 弹幕（观众评论，非视频口播）
+弹幕条数: 1341（原始 2296 条，过滤掉 955 条：过短334、笑声276）
+[0:00] 我第一第一
+…（共 1341 条，已显示前 50 条）`)
+check('弹幕过滤后条数取过滤后的', dmFiltered.total === 1341, String(dmFiltered.total))
 
 console.log('写读往返：')
 const tmp = mkdtempSync(join(tmpdir(), 'dshbili-act-'))

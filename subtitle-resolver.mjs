@@ -12,6 +12,7 @@
 //   const r = await R.resolve('BV1h3W76wEem', { mode: 'auto' });
 //   r.blocks / r.source / r.meta / r.tracks
 import crypto from 'node:crypto';
+import { filterDanmaku } from './danmaku-filter.mjs';
 
 const UA_DEFAULT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const MIXIN_TAB = [46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52];
@@ -257,17 +258,32 @@ export function createResolver(options) {
     }
   }
 
-  /** 弹幕兜底：观众评论，不是视频里的口播。 */
-  async function tryDanmaku(meta, maxSeg) {
+  /**
+   * 弹幕兜底：观众评论，不是视频里的口播。
+   * 默认过一遍噪音过滤（哈哈/问号/666 之类），别把一堆垃圾塞进上下文。
+   * filterLevel: auto（默认，去硬噪音+短文本+重复） | strict（连口头禅反应也去） | off（不过滤）
+   */
+  async function tryDanmaku(meta, maxSeg, filterLevel) {
     const dm = await fetchDanmaku(meta.cid, meta.duration, maxSeg);
     if (!dm.length) return null;
+    // 服务端返回的弹幕不是按时间排的（同一段里也有乱序），先按时间理顺，
+    // 这样「重复只留一条」留的才是最早的那条，输出读起来也顺。
+    const all = dm
+      .map((x) => ({ from: x.progress / 1000, to: x.progress / 1000, content: x.content }))
+      .sort((a, b) => a.from - b.from);
+    const level = filterLevel || 'auto';
+    const f = filterDanmaku(all, { level });
     return {
       kind: 'danmaku',
       isAi: false,
       lan: 'danmaku',
       lanDoc: '弹幕',
-      count: dm.length,
-      lines: dm.map((x) => ({ from: x.progress / 1000, to: x.progress / 1000, content: x.content })),
+      count: f.kept.length,
+      rawCount: f.total,
+      dropped: f.dropped,
+      filterLevel: level,
+      filterStats: f.stats,
+      lines: f.kept,
     };
   }
 
@@ -294,6 +310,7 @@ export function createResolver(options) {
    * 解析一个视频能拿到的内容。
    * mode:   auto(默认, 全链) | transcript(只转写) | summary(只AI总结) | both(转写+总结)
    * source: auto(默认) | subtitle | conclusion | danmaku | chapters
+   * filter:  auto(默认, 弹幕去噪) | strict(更狠) | off(不过滤)
    *
    * 返回 { ok, source, blocks[], meta, tracks, ... }，blocks 里每个块自带 kind，
    * bili.mjs 按 kind 决定怎么打印（字幕轨 / AI 总结 / 弹幕 / 章节各有一套排版）。
@@ -304,6 +321,7 @@ export function createResolver(options) {
     const source = o.source || 'auto';
     const maxTries = Math.max(1, Math.min(Number(o.maxTries) || 10, 30));
     const maxSeg = Math.max(1, Math.min(Number(o.segments) || 10, 30));
+    const filter = o.filter === 'off' || o.filter === 'strict' ? o.filter : 'auto';
     const started = Date.now();
 
     let meta;
@@ -338,7 +356,7 @@ export function createResolver(options) {
       // 显式指定来源：只走这一条路，不做降级。
       if (source === 'subtitle') sub = await trySubtitle(meta, maxTries, o.onProgress);
       else if (source === 'conclusion') con = await tryConclusion(meta);
-      else if (source === 'danmaku') dm = await tryDanmaku(meta, maxSeg);
+      else if (source === 'danmaku') dm = await tryDanmaku(meta, maxSeg, filter);
       else if (source === 'chapters') ch = await tryChapters(meta);
       if (con && mode === 'transcript') { con.summary = ''; con.outline = []; }
     } else if (mode === 'transcript') {
@@ -354,7 +372,7 @@ export function createResolver(options) {
       if (!sub) {
         con = await tryConclusion(meta);
         if (!con) {
-          dm = await tryDanmaku(meta, maxSeg);
+          dm = await tryDanmaku(meta, maxSeg, filter);
           if (!dm) ch = await tryChapters(meta);
         }
       }
@@ -374,7 +392,13 @@ export function createResolver(options) {
       out.lan = first.lan || '';
       out.lanDoc = first.lanDoc || '';
       out.lines = first.lines || [];
-      if (first.kind === 'danmaku') out.count = first.count;
+      if (first.kind === 'danmaku') {
+        out.count = first.count;
+        out.rawCount = first.rawCount;
+        out.dropped = first.dropped;
+        out.filterLevel = first.filterLevel;
+        out.filterStats = first.filterStats;
+      }
       if (first.kind === 'chapters') out.chapters = first.chapters || [];
     }
     const conBlock = blocks.find((b) => b.kind === 'conclusion');
@@ -392,6 +416,7 @@ export function createResolver(options) {
     trySubtitle: trySubtitle,
     tryConclusion: tryConclusion,
     tryDanmaku: tryDanmaku,
+    filterDanmaku: filterDanmaku,
     tryChapters: tryChapters,
     fetchDanmaku: fetchDanmaku,
     parseDanmaku: parseDanmaku,

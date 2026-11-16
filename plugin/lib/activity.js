@@ -97,7 +97,11 @@ export function summarize(tool, args = {}, text = '') {
 
   const first = lines.find((line) => line.trim() !== '' && !/^#/.test(line.trim())) ?? ''
   const totalMatch = /共\s*(\d+)\s*条/.exec(String(text ?? ''))
-  const total = totalMatch !== null ? Number(totalMatch[1]) : items.length
+  // 弹幕那一行自带条数（过滤后剩多少），比「共 N 条」更准。
+  const dmMatch = /弹幕条数:\s*(\d+)/.exec(String(text ?? ''))
+  const total = dmMatch !== null
+    ? Number(dmMatch[1])
+    : (totalMatch !== null ? Number(totalMatch[1]) : items.length)
 
   let target = ''
   let title = ''

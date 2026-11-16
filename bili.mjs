@@ -441,6 +441,14 @@ const resolver = createResolver({ readCookieHeader: () => cookieHeader(loadCooki
 
 const SUBTITLE_MODES = new Set(['auto', 'transcript', 'summary', 'both']);
 const SUBTITLE_SOURCES = new Set(['auto', 'subtitle', 'conclusion', 'danmaku', 'chapters']);
+/** 弹幕过滤档位：auto(默认, 去硬噪音+短句+重复) | strict(连口头禅也去) | off(不过滤) */
+const DANMAKU_FILTERS = new Set(['auto', 'strict', 'off']);
+
+/** 噪音类型 -> 中文标签（拼「过滤掉 N 条」的明细）。 */
+const NOISE_LABEL = {
+  empty: '空', symbol: '纯符号', laugh: '笑声', digits: '纯数字', ascii: '纯字母',
+  emoticon: '表情', phrase: '口水词', reaction: '口头禅', short: '过短', dup: '重复',
+};
 
 /** 秒数 -> 00:29 这种对齐的时间戳（大纲、章节用；转写行用 dur() 的 m:ss）。 */
 const clock = (s) => {
@@ -480,6 +488,18 @@ function printTimed(lines, maxChars, unit) {
   }
 }
 
+/** 弹幕被过滤掉多少、都是些什么类型的噪音。没过滤过就返回空串。 */
+function danmakuNote(block) {
+  if (!block || !block.rawCount) return '';
+  const dropped = Number(block.dropped) || 0;
+  if (!dropped) return '';
+  const stats = block.filterStats || {};
+  const parts = Object.entries(stats)
+    .map(([k, v]) => (NOISE_LABEL[k] || k) + v)
+    .join('、');
+  return '（原始 ' + block.rawCount + ' 条，过滤掉 ' + dropped + ' 条' + (parts ? '：' + parts : '') + '）';
+}
+
 function printBlock(block, maxChars, skipLines) {
   if (block.kind === 'subtitle') {
     console.log('字幕轨: ' + block.lan + '(' + (block.lanDoc || '') + ')');
@@ -497,7 +517,7 @@ function printBlock(block, maxChars, skipLines) {
     return;
   }
   if (block.kind === 'danmaku') {
-    console.log('弹幕条数: ' + block.count);
+    console.log('弹幕条数: ' + block.count + danmakuNote(block));
     printTimed(block.lines || [], maxChars, '条');
     return;
   }
@@ -534,10 +554,12 @@ async function cmdSubtitle(argv) {
   const rawSource = argOf(argv, '--source', 'auto');
   const mode = SUBTITLE_MODES.has(rawMode) ? rawMode : 'auto';
   const source = SUBTITLE_SOURCES.has(rawSource) ? rawSource : 'auto';
+  const rawFilter = argOf(argv, '--filter', 'auto');
+  const filter = DANMAKU_FILTERS.has(rawFilter) ? rawFilter : 'auto';
   const maxChars = Math.max(500, Math.min(Number(argOf(argv, '--chars', 8000)) || 8000, 20000));
   const maxTries = Math.max(1, Math.min(Number(argOf(argv, '--max-tries', 10)) || 10, 30));
   const bvid = await resolveBvid(id);
-  const r = await resolver.resolve(bvid, { mode, source, maxTries });
+  const r = await resolver.resolve(bvid, { mode, source, maxTries, filter });
   if (!r.ok) {
     if (!r.meta) return console.log('失败: ' + (r.reason || '取不到视频信息'));
     return printEmpty(r.meta, emptyNote(mode, source));
@@ -555,15 +577,17 @@ async function cmdDanmaku(argv) {
   if (!id) return console.log('需要 bvid/av 号');
   const n = Math.max(1, Math.min(Number(argOf(argv, '--n', 50)) || 50, 200));
   const segments = Math.max(1, Math.min(Number(argOf(argv, '--segments', 10)) || 10, 20));
+  const rawFilter = argOf(argv, '--filter', 'auto');
+  const filter = DANMAKU_FILTERS.has(rawFilter) ? rawFilter : 'auto';
   const bvid = await resolveBvid(id);
-  const r = await resolver.resolve(bvid, { mode: 'auto', source: 'danmaku', segments });
+  const r = await resolver.resolve(bvid, { mode: 'auto', source: 'danmaku', segments, filter });
   if (!r.ok) {
     if (!r.meta) return console.log('失败: ' + (r.reason || '取不到视频信息'));
     return printEmpty(r.meta, '这个视频没有弹幕。');
   }
   const block = r.blocks[0];
   printHead(r.meta, [sourceLabel(block)]);
-  console.log('弹幕条数: ' + block.count);
+  console.log('弹幕条数: ' + block.count + danmakuNote(block));
   const all = block.lines || [];
   const shown = all.slice(0, n);
   for (const line of shown) console.log('[' + dur(Math.floor(Number(line.from) || 0)) + '] ' + line.content);

@@ -1,6 +1,6 @@
 {
   "name": "dsh-bilibili",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "让 DeepSeek Harness 的 agent 自己逛 B 站：搜视频、看详情、读评论、看首页推荐/热门榜/关注动态/观看历史、读视频内容（字幕/AI 总结/弹幕/章节），并把看过的记成「七七的足迹」给主人看。只读，不点赞不留言不发弹幕。",
   "type": "module",
   "main": "index.js",

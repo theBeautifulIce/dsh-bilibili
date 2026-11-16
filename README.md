@@ -7,6 +7,7 @@
 ```
 bili.mjs              全部抓取逻辑（登录、搜索、详情、评论、feed、排行、历史、视频内容），命令行可直接跑
 subtitle-resolver.mjs 视频内容解析链：字幕轨 → AI 总结 → 弹幕 → 章节（字幕轨按 id_str 交叉校验，防串台）
+danmaku-filter.mjs    弹幕去噪：丢掉哈哈/问号/666 这类没信息量的弹幕（auto/strict/off 三档）
 subtitle-research.md  AI 字幕能力的技术探索报告（覆盖率、命中判据、限制）
 probe.mjs             接口连通性探针
 probe-subtitle.mjs    字幕链路的 CLI 探针
@@ -19,7 +20,8 @@ plugin/cordis.patch.yml  插件在 bundle 里的注入补丁
 plugin/README.md      插件安装与边界说明（详细）
 test/activity.test.mjs  足迹解析/写读/接口自测（node test/activity.test.mjs）
 test/tool.test.mjs      端到端自测：假 ctx 挂插件，真跑一次工具看足迹落盘
-test/resolver.test.mjs  解析链自测（假 fetch，不联网）：防串台、降级规则、弹幕 protobuf
+test/resolver.test.mjs  解析链自测（假 fetch，不联网）：防串台、降级规则、弹幕 protobuf、弹幕过滤
+test/danmaku-filter.test.mjs 弹幕去噪自测（不联网）：classify 判定、三档过滤、重复折叠
 data/                 登录态 cookies.json 与运行产物 activity.jsonl（.gitignore，不入库）
 ```
 
@@ -45,6 +47,8 @@ node D:\aboutAI\dsh-bilibili\bili.mjs subtitle BV1xx411c7mD            # 自动�
 node D:\aboutAI\dsh-bilibili\bili.mjs subtitle BV1xx411c7mD --mode transcript   # 只认真转写，没有就说没有
 node D:\aboutAI\dsh-bilibili\bili.mjs subtitle BV1xx411c7mD --mode both --chars 20000
 node D:\aboutAI\dsh-bilibili\bili.mjs danmaku  BV1xx411c7mD --n 50
+node D:\aboutAI\dsh-bilibili\bili.mjs danmaku  BV1xx411c7mD --filter strict   # 更狠
+node D:\aboutAI\dsh-bilibili\bili.mjs danmaku  BV1xx411c7mD --filter off      # 原始全给
 node D:\aboutAI\dsh-bilibili\bili.mjs chapters BV1xx411c7mD
 ```
 
@@ -52,6 +56,28 @@ node D:\aboutAI\dsh-bilibili\bili.mjs chapters BV1xx411c7mD
 
 - **弹幕是观众留言，不是视频里的口播。** `--mode transcript` 不会拿弹幕冒充转写；自动降级时弹幕会被明确标成「弹幕（观众评论，非视频口播）」。
 - **字幕轨会串台。** `/x/player/v2` 会随机返回别的视频的字幕轨，所以这里只接受「id_str 与本视频 `view.subtitle.list` 对得上」的那一条；列表为空时一条都不收。详见 [subtitle-research.md](subtitle-research.md)。
+
+## 弹幕去噪（别把「哈哈」灌进上下文）
+
+弹幕里一半是刷屏噪音。`danmaku-filter.mjs` 是一套纯规则过滤器，默认档位 `auto`：
+
+| 丢掉的东西 | 判定 |
+| --- | --- |
+| 纯笑声 | 整条只由「哈呵嘻嘿吼嗷呜噢喔嗯哼嗨额呃唷噶咯啊阿呀哟哦」+ 标点拼成（「哈哈哈」「啊哈哈哈哈」） |
+| 纯符号 / 纯数字 / 纯字母 / 纯表情 | 没有汉字字母数字，或只剩 `[笑哭]` `(doge)` 这类 token |
+| 口水词 | 已缓存 / 前排 / 沙发 / 打卡 / 签到 / 已阅 / 一键三连 / 爷青回 / 泪目 / awsl / 6666 / 2333 … |
+| 过短 | 少于 3 个字（「文明」「难说」「牛逼」） |
+| 重复 | 同一句话只留最早的一条 |
+| 口头禅（仅 `strict`） | 好家伙 / 离谱 / 绷不住了 / 笑死 / 绝了 / 太强了 … |
+
+三档：
+
+- `auto`（默认）：去硬噪音 + 短句 + 重复。实测 2296 条 → 1341 条（去掉 41%），有信息量的讨论全留着。
+- `strict`：连口头禅和 4 字以内的短句一起去，2296 → 923 条。
+- `off`：原始全给（要自己看刷屏就选它）。
+
+不会误伤正文：像「这不是常规操作吗？哈哈哈哈哈哈」这种带内容的行不会被当成纯笑声丢掉。输出会写明「原始 N 条，过滤掉 M 条：笑声276、过短334…」。
+
 
 ## 命令行
 

@@ -11,6 +11,7 @@
 ```
 bili.mjs                抓取与打印的唯一真相源（Node ESM，命令行可直接跑）
 subtitle-resolver.mjs    视频内容解析链：字幕轨→AI 总结→弹幕→章节（防串台校验）
+danmaku-filter.mjs      弹幕去噪规则（auto/strict/off 三档，纯规则不联网）
 subtitle-research.md     AI 字幕技术探索报告（覆盖率/命中判据/限制）
 probe.mjs               接口连通性探针
 probe-subtitle.mjs      字幕链路 CLI 探针
@@ -24,6 +25,7 @@ plugin/package.json     插件清单（files 必须列全 lib/*.js）
 test/activity.test.mjs  足迹解析/写读/接口自测
 test/tool.test.mjs      端到端：假 ctx 挂插件，真跑一次工具
 test/resolver.test.mjs  解析链自测（假 fetch，不联网）
+test/danmaku-filter.test.mjs 弹幕去噪自测（不联网）
 data/                   登录态 cookies.json + 足迹 activity.jsonl（gitignore）
 ```
 
@@ -81,7 +83,7 @@ agent 工具调用 ─┐
 | `dynamic` | `# 关注动态` + `- 名称 时间 \| 标题 [BVxx] \| 简介` |
 | `history` | `# 观看历史` + `- 时间 标题 [BVxx] 进度 x / y` |
 | `subtitle` | `# 标题` + `bvid … | 来源 …` + `字幕轨: lan(文档)` + 时间轴行 |
-| `danmaku` | `# 标题` + `弹幕条数: N` + 时间轴行 |
+| `danmaku` | `# 标题` + `弹幕条数: N（原始 M 条，过滤掉 K 条：笑声276、过短334…）` + 时间轴行 |
 | `chapters` | `# 标题` + `章节:` + `- mm:ss-mm:ss 内容` |
 
 ## 约束（改代码前先看）
@@ -93,3 +95,4 @@ agent 工具调用 ─┐
 - **运行脚本要 `NO_PROXY=*`**，否则请求走系统代理失败。
 - **字幕轨会串台**：`/x/player/v2` 会随机返回别的视频的字幕轨。只接受 id_str 与 `view.subtitle.list` 对得上的轨；列表为空时一条都不收（详见 `subtitle-research.md`）。
 - **弹幕不是口播**：弹幕是观众留言。解析链在 `--mode transcript` 下不允许拿弹幕兜底。
+- **弹幕默认去噪**：`danmaku-filter.mjs` 丢掉纯笑声/纯符号/纯数字/纯字母/纯表情/口水词/过短/重复；三档 `auto`（默认）/`strict`/`off`，由 `--filter` 或工具参数 `filter` 控制。服务端返回的弹幕不按时间排，`tryDanmaku` 会先按时间排序再过滤（重复留最早那条）。

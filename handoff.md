@@ -72,15 +72,52 @@
 - 前端 bundle 已换新：`GET /plugins/??dsh-bilibili/client.js&rev=<rev>` 返回的 18187 字节里含「看弹幕」按钮（`onClick: () => open('danmaku')`）。
 - **查前端 bundle 的办法**（不用开 GUI）：Electron 渲染进程走 `dsh-app://app/plugins/??<pkg>/client.js&rev=<rev>`，rev 是内容哈希；可以从 `C:\Users\ASUS\AppData\Roaming\@deepseek-ai\dsh-desktop\Code Cache\js\*` 里 grep 出最近一次 rev，再用上面那条 URL 取回来比对。
 
+## 本轮做完了什么（2026-11-16 弹幕去噪）
+
+主人提了两件事：① BV19uW76YE7B 能不能拿到字幕；② 弹幕里一堆「哈哈」这种没意义的，得过滤掉，别灌进上下文。
+
+**① 这个视频服务端真没字幕**（重测过，2026-11-16）：
+
+- /x/web-interface/view 的 data.subtitle.list = []（连 AI 字幕都没有）；
+- /x/player/v2 的 subtitle.subtitles = 0；
+- /x/web-interface/view/conclusion/get（wbi 签名）返回 data.code=1，summary 为空、subtitle=null、outline=null；
+- 章节也空（view_points 没有）。
+- => **只能拿到弹幕**。这类视频（多为转载搬运）服务端就没生成字幕，只能靠弹幕兜底，所以过滤弹幕反而更重要。
+
+**② 加了弹幕去噪**：
+
+1. **danmaku-filter.mjs（新）** —— 纯规则，不联网：
+   - classify(text) → null（不是噪音）或 {tag}；标签：empty / symbol / laugh / digits / ascii / emoticon / phrase / reaction / short / dup。
+   - filterDanmaku(lines, {level, minLen, maxDupes}) → {kept, dropped, total, stats}。
+   - 三档：auto（默认：硬噪音 + 短句<3字 + 重复）/ strict（连口头禅和<6字短句一起去）/ off（不过滤）。
+   - 「这不是常规操作吗？哈哈哈哈哈哈」这种带正文的行不会被当纯笑声丢掉。
+2. **subtitle-resolver.mjs** —— tryDanmaku(meta, maxSeg, filterLevel) 改成先按时间排序（服务端返回不按时间排，2296 条里 1082 处逆序），再过滤；块里带 rawCount/dropped/filterLevel/filterStats。resolve() 新增 filter 选项（auto/strict/off，乱值回落 auto）。
+3. **bili.mjs** —— subtitle 与 danmaku 命令都支持 --filter auto|strict|off（不在白名单里就回落 auto）；弹幕行改成「弹幕条数: 1341（原始 2296 条，过滤掉 955 条：过短334、笑声276…）」。
+4. **plugin/index.js** —— bili_subtitle 与 bili_danmaku 都加 filter 参数（白名单校验）；工具描述写明弹幕会过滤。
+5. **plugin/client.js** —— 「看弹幕」旁多一个下拉：弹幕：过滤 / 弹幕：严格 / 弹幕：原始。
+6. **plugin/lib/activity.js** —— summarize() 认「弹幕条数: N」来记 total（过滤后条数比「共 N 条」准）。
+7. **测试**：test/danmaku-filter.test.mjs（新建）；test/resolver.test.mjs 补过滤用例 + 改用可拼装的多条弹幕 protobuf；test/activity.test.mjs 补过滤后条数用例。
+
+### 实测（BV19uW76YE7B，原始 2296 条）
+
+| 档位 | 留下 | 丢掉 |
+| --- | --- | --- |
+| auto | 1341 | 955（过短334、笑声276、纯符号57、纯字母23、重复213、纯数字43、口水词7、表情2） |
+| strict | 923 | 1373（另加口头禅19、更多短句） |
+| off | 2296 | 0 |
+
+有信息量的讨论都留着：「人少地小钱多就是好啊」「我懂，领导的缺点就是工作太努力，不注意身体」「不愧是华人国家」「1800 可以接受的数字」。
+
 ## 怎么验
 
 ```powershell
 cd D:\aboutAI\dsh-bilibili
-node test/resolver.test.mjs    # 解析链（假 fetch，不联网）
-node test/activity.test.mjs    # 足迹
-node test/tool.test.mjs        # 端到端
+node test/resolver.test.mjs         # 解析链（假 fetch，不联网）
+node test/danmaku-filter.test.mjs   # 弹幕去噪（不联网）
+node test/activity.test.mjs         # 足迹
+node test/tool.test.mjs             # 端到端
 node bili.mjs subtitle BV1FTW56MEUe --chars 500
-node bili.mjs danmaku BV1FTW56MEUe --n 20
+node bili.mjs danmaku BV19uW76YE7B --n 20 --segments 20
 ```
 
 ## 怎么验（旧）
@@ -92,6 +129,8 @@ node bili.mjs danmaku BV1FTW56MEUe --n 20
 - 足迹目前只在工具调用时产生。如果主人想连「我读了面板里打开的内容」也算，那是另一个口径，得先跟他确认。
 - AI 总结（conclusion）接口目前拿不到内容（账号级额度退化），代码路径已就绪但没验证过成功形态。
 - 弹幕 protobuf 解析只覆盖了 `content` 与 `progress`；颜色/字号等字段没读。
+- 弹幕过滤是纯字面规则，没做语义判断：「不是常规操作吗？哈哈哈哈哈哈」这类混着正文的多余笑声会整条留下（宁可多留也不误伤）。
+- 过滤只对弹幕生效；字幕轨本身不会有「哈哈」这种噪音。
 
 ## 坑（改之前先看）
 

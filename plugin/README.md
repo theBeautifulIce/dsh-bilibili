@@ -7,6 +7,7 @@
 ```
 bili.mjs              实体都在这里：登录、抓取、打印（命令行可直接跑）
 subtitle-resolver.mjs  视频内容解析链：字幕轨 → AI 总结 → 弹幕 → 章节（防串台校验在这里）
+danmaku-filter.mjs    弹幕去噪：丢掉哈哈/问号/666 这类没信息量的弹幕
 plugin/index.js       插件主体：注册只读工具 + 挂侧边栏接口 + 记足迹
 plugin/client.js      左侧边栏的「B站」图标和整页（无构建，浏览器直跑）
 plugin/lib/api.js     侧边栏接口 /dsh-bilibili/api（命令白名单 + 回环校验）与 /dsh-bilibili/api/activity（足迹）
@@ -30,6 +31,17 @@ data/activity.jsonl   足迹日志（agent 看过什么；.gitignore，不入库
 
 工具 `bili_subtitle` 按 **字幕轨 → AI 总结 → 弹幕 → 章节** 降级取内容；`bili_danmaku` 单独读弹幕。弹幕是观众留言不是口播，脚本会标明，agent 也不该把它当视频里说的话。
 
+## 弹幕去噪（0.3.1 起）
+
+弹幕里一半是刷屏噪音（哈哈、？？、666、已缓存、前排…），全灌进上下文会挤掉真正有信息量的讨论。现在弹幕默认过一遍规则过滤：
+
+- 工具参数 `filter`：`auto`（默认）/ `strict` / `off`；
+- 面板「看弹幕」旁边多一个下拉：弹幕：过滤 / 弹幕：严格 / 弹幕：原始；
+- 输出会写明「原始 N 条，过滤掉 M 条：笑声276、过短334…」，agent 一眼知道丢了多少；
+- 被丢的只是没信息量的噪音，带正文的行（「这不是常规操作吗？哈哈哈哈哈哈」）不会被误伤。
+
+实测（BV19uW76YE7B，2296 条原始弹幕）：`auto` 留 1341 条，`strict` 留 923 条，`off` 全给。
+
 ## 命令行
 
 ```
@@ -40,6 +52,7 @@ node D:\aboutAI\dsh-bilibili\bili.mjs search 影之刃零 --n 10
 node D:\aboutAI\dsh-bilibili\bili.mjs info BV1xx411c7mD
 node D:\aboutAI\dsh-bilibili\bili.mjs subtitle BV1xx411c7mD   # 字幕→AI总结→弹幕→章节
 node D:\aboutAI\dsh-bilibili\bili.mjs danmaku BV1xx411c7mD --n 50
+node D:\aboutAI\dsh-bilibili\bili.mjs danmaku BV1xx411c7mD --n 50 --filter strict
 ```
 
 在 DSH 的 pwsh 里跑必须先 `$env:NO_PROXY='*'`，否则请求会走代理失败。

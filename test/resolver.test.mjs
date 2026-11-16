@@ -17,12 +17,36 @@ function check(name, condition, detail = '') {
 const VIEW_BV = 'BV1TEST00001'
 
 // 一条真实的弹幕：外层 field1(len)，内层 field1=id / field2=progress(ms) / field7=content
-const DANMAKU_BUF = Buffer.from([
-  0x0a, 0x0c,                         // field 1, length 12
-  0x08, 0x01,                         // field 1 = id 1
-  0x10, 0xd2, 0x09,                   // field 2 = progress 1234 (ms)
-  0x3a, 0x05, 0x68, 0x65, 0x6c, 0x6c, 0x6f, // field 7 = content "hello"
-])
+function varint(n) {
+  const out = []
+  let v = n
+  while (v > 127) {
+    out.push((v & 0x7f) | 0x80)
+    v = Math.floor(v / 128)
+  }
+  out.push(v)
+  return Buffer.from(out)
+}
+const ptag = (num, wire) => varint((num << 3) | wire)
+const plen = (num, bytes) => Buffer.concat([ptag(num, 2), varint(bytes.length), bytes])
+
+/** 造一条弹幕的 protobuf（DanmakuElem: field1=id, field2=progress(ms), field7=content）。 */
+function dmElem(content, progress = 1234, id = 1) {
+  return plen(1, Buffer.concat([
+    ptag(1, 0), varint(id),
+    ptag(2, 0), varint(progress),
+    plen(7, Buffer.from(content, 'utf8')),
+  ]))
+}
+
+/** 造一个 segment 的原始字节（多条弹幕拼起来）。 */
+function dmBuf(...contents) {
+  return Buffer.concat(contents.map((c) => dmElem(c)))
+}
+
+const DANMAKU_BUF = dmBuf('hello')
+// 中文弹幕：过滤后应该还留着（纯拉丁字母会被当噪音丢掉）
+const DANMAKU_CN = dmBuf('这个视频讲得很好')
 const CID = 999
 
 /** 造一条字幕轨（player/v2 视角，带 subtitle_url）。 */
@@ -156,14 +180,45 @@ console.log('auto 模式会兜底到弹幕：')
       view: { ...viewBase },
       player: [[track('9999', 'ai-zh', '中文', 1)]],
       playerCalls: 0,
-      danmakuBinary: DANMAKU_BUF,
+      danmakuBinary: DANMAKU_CN,
     }),
     readCookieHeader: () => 'SESSDATA=x',
   })
   const r = await R.resolve(VIEW_BV, { mode: 'auto', maxTries: 2 })
   check('兜底到弹幕', r.ok === true && r.source === 'danmaku', r.source)
   check('弹幕条数被记上', r.count === 1, String(r.count))
-  check('弹幕内容解出来了', r.lines.length === 1 && r.lines[0].content === 'hello', JSON.stringify(r.lines[0]))
+  check('弹幕内容解出来了', r.lines.length === 1 && r.lines[0].content === '这个视频讲得很好', JSON.stringify(r.lines[0]))
+}
+
+console.log('弹幕过滤（默认 auto）：')
+{
+  const noisy = dmBuf('哈哈', '？', '666', '前排', '这个视频讲得很好', '哈哈哈', '文明')
+  const R = createResolver({
+    fetchImpl: makeFetch({ view: { ...viewBase }, player: [[]], playerCalls: 0, danmakuBinary: noisy }),
+    readCookieHeader: () => 'SESSDATA=x',
+  })
+  const r = await R.resolve(VIEW_BV, { mode: 'auto', maxTries: 2 })
+  check('兜底到弹幕', r.source === 'danmaku', r.source)
+  check('过滤后只剩有信息的', r.count === 1 && r.lines[0].content === '这个视频讲得很好', JSON.stringify(r.lines.map((l) => l.content)))
+  check('原始条数被记下', r.rawCount === 7, String(r.rawCount))
+  check('丢弃条数被记下', r.dropped === 6, String(r.dropped))
+  check('过滤档位是 auto', r.filterLevel === 'auto', String(r.filterLevel))
+  check('噪音分类统计有内容', r.filterStats && Object.keys(r.filterStats).length > 0, JSON.stringify(r.filterStats))
+}
+
+console.log('弹幕过滤 off / strict：')
+{
+  const noisy = dmBuf('哈哈', '？', '666', '这个视频讲得很好', '好家伙')
+  const R = createResolver({
+    fetchImpl: makeFetch({ view: { ...viewBase }, player: [[]], playerCalls: 0, danmakuBinary: noisy }),
+    readCookieHeader: () => 'SESSDATA=x',
+  })
+  const off = await R.resolve(VIEW_BV, { mode: 'auto', maxTries: 2, filter: 'off' })
+  check('off 不过滤', off.count === 5, String(off.count))
+  const strict = await R.resolve(VIEW_BV, { mode: 'auto', maxTries: 2, filter: 'strict' })
+  check('strict 更狠（口头禅也丢）', strict.count === 1 && strict.lines[0].content === '这个视频讲得很好', JSON.stringify(strict.lines.map((l) => l.content)))
+  const bogus = await R.resolve(VIEW_BV, { mode: 'auto', maxTries: 2, filter: 'bogus' })
+  check('乱值回落 auto', bogus.filterLevel === 'auto', String(bogus.filterLevel))
 }
 
 console.log('弹幕 protobuf：content 是第 7 号字段：')

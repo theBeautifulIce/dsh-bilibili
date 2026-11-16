@@ -25,6 +25,8 @@ const DEFAULT_SCRIPT = process.platform === 'win32'
 // bili.mjs 认得的模式/来源；不认识的就不往下传，脚本会直接报错。
 const SUBTITLE_MODES = new Set(['auto', 'transcript', 'summary', 'both'])
 const SUBTITLE_SOURCES = new Set(['auto', 'subtitle', 'conclusion', 'danmaku', 'chapters'])
+/** 弹幕过滤档位：auto(默认, 丢掉哈哈/问号/666 这类没信息量的) | strict(更狠) | off(原始全给) */
+const DANMAKU_FILTERS = new Set(['auto', 'strict', 'off'])
 
 /** 只读工具清单（schema 是模型看到的全部内容，描述写清楚"只读"）。 */
 const READONLY_TOOLS = [
@@ -158,7 +160,7 @@ const READONLY_TOOLS = [
   },
   {
     name: 'bili_subtitle',
-    description: 'Read a video\'s content by BV id, timestamped. It degrades in order: subtitle track → AI summary → danmaku → chapters. Danmaku is viewer comments, not the video\'s spoken content, so never present it as what the speaker said. Useful to answer "这个视频里讲了什么/怎么拿到 X". Read-only.',
+    description: 'Read a video\'s content by BV id, timestamped. It degrades in order: subtitle track → AI summary → danmaku → chapters. Danmaku is viewer comments, not the video\'s spoken content, so never present it as what the speaker said; it is noise-filtered by default (filter: auto/strict/off). Useful to answer "这个视频里讲了什么/怎么拿到 X". Read-only.',
     parameters: {
       type: 'object',
       properties: {
@@ -166,6 +168,7 @@ const READONLY_TOOLS = [
         chars: { type: 'number', description: 'Max characters returned (500-20000, default 8000).' },
         mode: { type: 'string', description: 'auto (default) | transcript (只只要真转写,没有就说没有) | summary (只要AI总结) | both (转写+总结+大纲)' },
         source: { type: 'string', description: '强制来源: auto (default) | subtitle | conclusion | danmaku | chapters' },
+        filter: { type: 'string', description: '弹幕过滤档位: auto (default, 丢掉哈哈/问号/666 这类垃圾弹幕) | strict (连"好家伙/离谱"这类口头禅也丢) | off (原始全给)' },
       },
       required: ['bvid'],
     },
@@ -174,22 +177,28 @@ const READONLY_TOOLS = [
       // 模式/来源只在认得的取值里才往下传，别人的乱值会让脚本直接报错。
       if (SUBTITLE_MODES.has(String(args.mode))) out.push('--mode', String(args.mode))
       if (SUBTITLE_SOURCES.has(String(args.source))) out.push('--source', String(args.source))
+      if (DANMAKU_FILTERS.has(String(args.filter))) out.push('--filter', String(args.filter))
       return out
     },
   },
   {
     name: 'bili_danmaku',
-    description: '读一个视频的弹幕（观众评论），可回答『观众在讨论什么/这个视频 reaction 如何』；这是观众留言，不是视频里的口播内容。Read-only.',
+    description: '读一个视频的弹幕（观众评论），可回答『观众在讨论什么/这个视频 reaction 如何』；这是观众留言，不是视频里的口播内容。默认会过滤掉哈哈/问号/666 这类没信息量的弹幕（filter: auto/strict/off）。Read-only.',
     parameters: {
       type: 'object',
       properties: {
         bvid: { type: 'string', description: 'BV id or a full bilibili video URL.' },
         n: { type: 'number', description: 'How many danmaku to read (1-200, default 50).' },
         segments: { type: 'number', description: 'How many time segments to scan (1-20, default 10).' },
+        filter: { type: 'string', description: '弹幕过滤档位: auto (default, 丢掉哈哈/问号/666 这类垃圾弹幕) | strict (连"好家伙/离谱"这类口头禅也丢) | off (原始全给)' },
       },
       required: ['bvid'],
     },
-    build: (args) => ['danmaku', normalizeBvid(args.bvid), '--n', String(clampInt(args.n, 1, 200, 50)), '--segments', String(clampInt(args.segments, 1, 20, 10))],
+    build: (args) => {
+      const out = ['danmaku', normalizeBvid(args.bvid), '--n', String(clampInt(args.n, 1, 200, 50)), '--segments', String(clampInt(args.segments, 1, 20, 10))]
+      if (DANMAKU_FILTERS.has(String(args.filter))) out.push('--filter', String(args.filter))
+      return out
+    },
   },
   {
     name: 'bili_me',
