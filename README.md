@@ -25,6 +25,7 @@ test/tool.test.mjs      端到端自测：假 ctx 挂插件，真跑一次工具
 test/resolver.test.mjs  解析链自测（假 fetch，不联网）：防串台、降级规则、弹幕 protobuf、弹幕过滤
 test/danmaku-filter.test.mjs 弹幕去噪自测（不联网）：classify 判定、三档过滤、重复折叠、自定义词
 test/words.test.mjs    过滤词表自测（不联网）：存储层、插件侧读写、/words 接口
+test/panel.test.mjs    面板自测（不联网）：用 React 替身渲染「过滤词表」页签，验证增删改按钮都发出正确动作
 data/                 登录态 cookies.json 与运行产物 activity.jsonl（.gitignore，不入库）
 ```
 
@@ -99,6 +100,7 @@ data/danmaku-words.json   { version:2, updatedAt, custom:{hard,soft}, removed:{h
 
 - 两档：`hard`＝任何过滤档都丢；`soft`＝只有严格档丢。
 - 内置词仍是**精确**匹配，避免「好」这种短词误伤一片；我的词才按包含匹配。
+- 判定顺序是「硬档自定义 → 硬档内置 → 软档自定义 → 软档内置」：硬档压过软档，一条本该在严格档丢的噪音不会因为被加进软档而变成只在严格档丢。
 - 存在本机 `data/danmaku-words.json`，`data/` 已 gitignore，不入库；删掉文件就回到内置默认。
 
 命令行也能改：

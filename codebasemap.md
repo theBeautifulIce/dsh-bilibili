@@ -29,6 +29,7 @@ test/tool.test.mjs      端到端：假 ctx 挂插件，真跑一次工具
 test/resolver.test.mjs  解析链自测（假 fetch，不联网）
 test/danmaku-filter.test.mjs 弹幕去噪自测（不联网）
 test/words.test.mjs    过滤词表自测（不联网）：存储层 + 插件侧 + /words 接口
+test/panel.test.mjs    面板自测（不联网）：React 替身渲染「过滤词表」页签
 data/                   登录态 cookies.json + 足迹 activity.jsonl（gitignore）
 ```
 
@@ -106,4 +107,4 @@ agent 工具调用 ─┐
 - **字幕轨会串台**：`/x/player/v2` 会随机返回别的视频的字幕轨。只接受 id_str 与 `view.subtitle.list` 对得上的轨；列表为空时一条都不收（详见 `subtitle-research.md`）。
 - **弹幕不是口播**：弹幕是观众留言。解析链在 `--mode transcript` 下不允许拿弹幕兜底。
 - **弹幕默认去噪**：`danmaku-filter.mjs` 丢掉纯笑声/纯符号/纯数字/纯字母/纯表情/口水词/过短/重复；三档 `auto`（默认）/`strict`/`off`，由 `--filter` 或工具参数 `filter` 控制。服务端返回的弹幕不按时间排，`tryDanmaku` 会先按时间排序再过滤（重复留最早那条）。
-- **词表是唯一的写入口**：`/dsh-bilibili/api/words` 只改本机 `data/danmaku-words.json`，不碰 B 站账号。内置词＝精确匹配；「我的词」＝包含匹配。删内置词＝屏蔽（进 `removed`），再加回来＝取消屏蔽。
+- **词表是唯一的写入口**：`/dsh-bilibili/api/words` 只改本机 `data/danmaku-words.json`，不碰 B 站账号。内置词＝精确匹配；「我的词」＝包含匹配。删内置词＝屏蔽（进 `removed`），再加回来＝取消屏蔽。判定顺序：硬档自定义 → 硬档内置 → 软档自定义 → 软档内置（硬档压过软档）。

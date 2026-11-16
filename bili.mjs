@@ -674,8 +674,11 @@ async function cmdWords(argv) {
     const oldWord = String(argv._[1] || '').trim();
     const newWord = String(argv._[2] || '').trim();
     if (oldWord === '' || newWord === '') return console.log('要改成什么？用法：words edit <旧词> <新词> [--tier hard|soft]');
+    const lowerOld = oldWord.toLowerCase();
+    const wasBuiltIn = defaultWords()[tier].some((x) => x.toLowerCase() === lowerOld);
     next = replaceWord(current, oldWord, newWord, tier);
-    console.log('已改：' + oldWord + ' -> ' + newWord);
+    if (wasBuiltIn) console.log('已改：' + oldWord + ' -> ' + newWord + '（内置词被换成你的词，旧的内置词已屏蔽）');
+    else console.log('已改：' + oldWord + ' -> ' + newWord);
   } else {
     console.log('用法: words list | add <词> | remove <词> | edit <旧词> <新词> | reset   （--tier hard|soft）');
     return;

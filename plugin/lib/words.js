@@ -82,7 +82,10 @@ export function updateWords(scriptPath, body) {
 
   if (action === 'edit') {
     if (word === '' || next === '') return { ok: false, error: { code: 'bad_word', message: '旧词和新词都不能为空' } }
+    const key = word.toLowerCase()
+    const wasBuiltIn = defaultWords()[tier].some((x) => x.toLowerCase() === key)
     const saved = writeWordsIn(dir, replaceWord(current, word, next, tier))
+    if (wasBuiltIn) return pack(saved, '已改：' + word + ' -> ' + next + '（内置词被换成你的词，旧的内置词已屏蔽）')
     return pack(saved, '已改：' + word + ' -> ' + next)
   }
 

@@ -410,23 +410,23 @@ window.__ModuleLoader__.load({
                   }, '×')))))
       }
 
-      // 已屏蔽的内置词：可以恢复
-      const renderRemoved = () => {
-        const list = removed.hard.concat(removed.soft)
+      // 已屏蔽的内置词：可以恢复（按档分开，免得同一个词两档都屏蔽时恢复错档）
+      const renderRemoved = (tierName, title) => {
+        const list = tierName === 'soft' ? removed.soft : removed.hard
         if (list.length === 0) return null
         return h('div', { className: 'bl-w-sec' },
-          h('div', { className: 'bl-w-name' }, '已屏蔽（' + list.length + ' 条）'),
-          h('div', { className: 'bl-w-msg' }, '这些内置词不再被过滤了。'),
+          h('div', { className: 'bl-w-name' }, title + '（' + list.length + ' 条）'),
+          h('div', { className: 'bl-w-msg' }, '这些内置词不再被过滤了，点 ↺ 恢复。'),
           h('div', { className: 'bl-w-chips' },
             ...list.map((word) =>
-              h('span', { className: 'bl-w-chip', key: word },
+              h('span', { className: 'bl-w-chip', key: tierName + ':' + word },
                 word,
                 h('button', {
                   type: 'button',
                   className: 'bl-w-x',
                   title: '恢复这个词',
                   disabled: loading,
-                  onClick: () => onAction('restore', removed.soft.includes(word) ? 'soft' : 'hard', word),
+                  onClick: () => onAction('restore', tierName, word),
                 }, '↺')))))
       }
 
@@ -444,7 +444,8 @@ window.__ModuleLoader__.load({
         renderMine('hard', '我加的硬噪音词（任何档都丢）', '按「包含」匹配：加了「忠诚」，「忠诚！」「忠诚啊」都会丢。'),
         renderMine('soft', '我加的口头禅词（只有严格档才丢）', '按「包含」匹配。'),
         renderBuiltIn(),
-        renderRemoved(),
+        renderRemoved('hard', '已屏蔽的硬噪音（不再丢）'),
+        renderRemoved('soft', '已屏蔽的口头禅（不再丢）'),
       )
     }
 

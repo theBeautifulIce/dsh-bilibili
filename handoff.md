@@ -167,10 +167,34 @@ data/danmaku-words.json   { version:2, updatedAt, custom:{hard,soft}, removed:{h
 cd D:\aboutAI\dsh-bilibili
 node test/resolver.test.mjs         # 解析链（假 fetch，不联网）
 node test/danmaku-filter.test.mjs   # 弹幕去噪（不联网）
+node test/words.test.mjs            # 过滤词表：存储层 + 插件侧 + /words 接口（不联网）
 node test/activity.test.mjs         # 足迹
 node test/tool.test.mjs             # 端到端
 node bili.mjs subtitle BV1FTW56MEUe --chars 500
 node bili.mjs danmaku BV19uW76YE7B --n 20 --segments 20
+node bili.mjs words list
+```
+
+### 插件层验收（要重启 DSH 之后）
+
+改插件代码**必须重启 DSH**（前端 bundle 是按请求读的，服务端 api.js / 工具注册是启动时加载的）。
+重启后 GUI 端口会变，先找出来：
+
+```powershell
+Get-NetTCPConnection -State Listen | Where-Object { $_.OwningProcess -in (Get-Process 'DeepSeek Harness' -ErrorAction SilentlyContinue).Id }
+```
+
+然后：
+
+```powershell
+# 读词表
+Invoke-WebRequest 'http://127.0.0.1:<端口>/dsh-bilibili/api/words' -UseBasicParsing
+# 加一个词
+Invoke-WebRequest 'http://127.0.0.1:<端口>/dsh-bilibili/api/words' -Method POST -ContentType 'application/json' -Body '{"action":"add","tier":"hard","word":"测试词"}' -UseBasicParsing
+# agent 工具（14 个，含 bili_danmaku_words）
+node test/tool.test.mjs
+# 前端 bundle 里确认有新页签（rev 从 Code Cache 里 grep）
+Invoke-WebRequest 'http://127.0.0.1:<端口>/plugins/??dsh-bilibili/client.js&rev=<rev>' -UseBasicParsing
 ```
 
 ## 怎么验（旧）
