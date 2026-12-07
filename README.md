@@ -127,3 +127,7 @@ foreach ($t in Get-ChildItem test/*.test.mjs) { node $t.FullName; if ($LASTEXITC
 ~~~
 
 大部分用例离线；tool.test.mjs 包含真实 B 站搜索并记录本机足迹，运行完整套件需要网络。入口：bili.mjs 是 CLI，analysis.mjs 做取材，plugin/index.js 注册工具，plugin/client.js 提供面板。历史探查与交接记录不是当前安装指南。
+
+## 开源协议
+
+本项目采用 [MIT License](./LICENSE)。分发时请保留版权及许可声明。随附的 [二维码生成库](./vendor/qrcode.js) 同样使用 MIT 许可，版权归 Kazuhiko Arase 所有。
