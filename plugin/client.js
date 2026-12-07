@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
   factory: (require) => {
     const React = require('react')
     const h = React.createElement
-    const { useState, useEffect, useCallback } = React
+    const { useState, useCallback } = React
 
     const PANEL_ID = 'bilibili'
     const STYLE_ID = 'dsh-bilibili-style'
@@ -154,7 +154,8 @@ window.__ModuleLoader__.load({
         border-radius:999px; padding:3px 12px; font-size:12px; cursor:pointer; color:inherit }
       .bl-tab.is-on { background:#fb7299; border-color:#fb7299; color:#fff }
       .bl-tab:disabled { opacity:.55; cursor:default }
-      .bl-search { display:flex; gap:8px }
+      .bl-search { display:flex; gap:8px; flex-wrap:wrap }
+      .bl-search input.bl-input { flex:1 1 200px }
         .bl-type { flex:0 0 92px; cursor:pointer }
       .bl-input { flex:1 1 auto; min-width:0; border:1px solid var(--dsw-alias-border-l2,rgba(15,23,42,.14));
         border-radius:8px; padding:6px 10px; font-size:13px; background:transparent; color:inherit }
@@ -166,6 +167,10 @@ window.__ModuleLoader__.load({
         padding:10px 12px; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
         font-size:12px; line-height:1.7; white-space:pre-wrap; word-break:break-word;
         background:var(--dsw-alias-bg-layer-2,rgba(15,23,42,.03)); min-height:160px }
+      .bl-reading { display:grid; gap:10px }
+      .bl-result-head { font-family:system-ui,sans-serif; border-bottom:1px solid var(--dsw-alias-border-l2,#ccc); margin-bottom:10px; padding-bottom:8px; white-space:normal }
+      .bl-result-head strong { font-size:15px }
+      .bl-source { display:inline-block; margin-inline-start:8px; padding:1px 8px; border:1px solid currentColor; border-radius:12px; font-size:11px }
       .bl-err { color:#cf222e }
       .bl-icon { display:flex; align-items:center; justify-content:center; width:100%; height:100%; font-size:13px; font-weight:700 }
       .bl-act { display:flex; flex-direction:column; gap:10px }
@@ -456,12 +461,58 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function readingSections(text) {
+      return text.split(/\n\n(?=# [^\n]+\nbvid )/).map(section => {
+        const m = /^# ([^\n]+)\nbvid ([^\n]+?) \| 来源 ([^\n]+)\n?([\s\S]*)$/.exec(section)
+        return m ? {title:m[1], meta:m[2], source:m[3], body:m[4]} : {body:section}
+      })
+    }
+
+    function ReadingResult({text}) {
+      return h('div', {className:'bl-reading'}, readingSections(text).map((part,i) =>
+        h('section', {className:'bl-out', key:i}, part.title ? h('header', {className:'bl-result-head'},
+          h('strong', null, part.title), h('span', {className:'bl-source'}, part.source),
+          h('div', {className:'bl-hint'}, part.meta)) : null, part.body)))
+    }
+
+    function continuation(id, text) {
+      const last = text.trimEnd().split('\n').pop()
+      const m = /^续读：source=(asr start|subtitle offset)=(\d+)(?:（[^\n]*）)?$/.exec(last)
+      if (!m) return null
+      const [source, key] = m[1].split(' ')
+      return ['subtitle', id, '--source', source, '--' + key, m[2]]
+    }
+
+    function TranscriptCache(){
+      const [stats,setStats]=useState(null),[msg,setMsg]=useState(''),[busy,setBusy]=useState(false)
+      const act=async(clear=false)=>{setBusy(true);try{let value;for(const url of apiCandidates(API_PATH+'/transcripts')){try{const res=await fetch(url,clear?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'clear'})}:{});const v=await res.json();if(v.ok){value=v.value;break}}catch{}}if(!value)throw Error('缓存接口不可用');setStats(value);setMsg(clear?'已清理本机转写文本':'')}catch(e){setMsg(e.message)}finally{setBusy(false)}}
+      return h('div',{className:'bl-hint'},h('button',{className:'bl-btn',disabled:busy,onClick:()=>act(false)},'查看转写缓存'),stats?' '+stats.entries+' 段 · '+(stats.bytes/1024).toFixed(1)+' KB ':'',stats?.entries?h('button',{className:'bl-btn',disabled:busy,onClick:()=>act(true)},'清空转写文本（不删截图）'):null,msg)
+    }
+
+    function FrameSwitch() {
+      const [enabled,setEnabled]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState('')
+      const request=async next=>{
+        let last
+        for(const url of apiCandidates(API_PATH+'/frame-settings')){
+          try{const r=await fetch(url,next===undefined?{}:{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({enabled:next})});
+            const v=await r.json();if(!v.ok||typeof v.value?.enabled!=='boolean')throw Error('需重启 DSH 以加载设置接口');return v.value.enabled
+          }catch(e){last=e}
+        }throw last
+      }
+      React.useEffect(()=>{let active=true;request().then(v=>{if(active)setEnabled(v)}).catch(()=>{if(active)setError('无法读取开关，请重启 DSH 后刷新。')});return ()=>{active=false}},[])
+      const toggle=async()=>{setBusy(true);setError('');try{setEnabled(await request(!enabled))}catch{setError('保存失败，请刷新后重试。')}finally{setBusy(false)}}
+      return h('div',{className:'bl-hint'},h('label',null,h('input',{type:'checkbox',checked:enabled===true,disabled:enabled===null||busy,onChange:toggle}),' 允许按需读取关键帧'), ' · 每次最多 3 张，每视频累计 8 张。选中的图片可能发给当前会话的模型服务商。',error?h('span',{role:'status'},' '+error):null)
+    }
+
     function BiliPage() {
-      const [tab, setTab] = useState('feed')
+      const [tab, setTab] = useState('subtitle')
       const [query, setQuery] = useState('')
       const [stype, setStype] = useState('video')
       const [openId, setOpenId] = useState('')
       const [text, setText] = useState('')
+      const [nextArgs, setNextArgs] = useState(null)
+      const [coverage,setCoverage]=useState('')
+      const [control]=useState(()=>({stop:false,from:null,wholeStart:false}))
       const [error, setError] = useState('')
       const [loading, setLoading] = useState(false)
       const [copied, setCopied] = useState(false)
@@ -494,19 +545,22 @@ window.__ModuleLoader__.load({
         }
       }, [])
 
-      const run = useCallback(async (args) => {
-        setLoading(true)
-        setError('')
-        try {
-          const value = await call(args)
-          setText(String(value?.text ?? ''))
-        } catch (problem) {
-          setError(String(problem?.message ?? problem))
-          setText('')
-        } finally {
-          setLoading(false)
-        }
-      }, [])
+      const run = useCallback(async (initial, append=false, full=false) => {
+        control.stop=false;setNextArgs(null);setLoading(true);setError('');if(!append){setCoverage('');control.from=null;control.wholeStart=false}let args=initial,adding=append,from=control.from;
+        try{do{
+          const value=await call(args),part=String(value?.text??''),join=adding;
+          setText(prev=>join?prev+'\n\n'+part:part);adding=true;
+          if(args[0]!=='subtitle')break;
+          const p=value.progress;let next=null;
+          if(p){const n=p.next;if(n)next=['subtitle',n.bvid,'--source',n.source,...(n.source==='asr'?['--start',String(n.start)]:['--offset',String(n.offset)])];
+            if(args===initial&&!append)control.wholeStart=p.fromBeginning===true;
+            if(from==null)from=p.range?.[0];control.from=from;const range=p.range?String(from??p.range[0])+'–'+p.range[1]+' 秒':'';
+            setCoverage(p.status==='clues'?'仅站内线索，未取得口播':(p.whole||control.wholeStart&&!n?'已读完本次请求的正文':n?'部分阅读，尚未读完':'已到末页')+(p.subtitleGaps?.length?'（仅字幕轨；有 '+p.subtitleGaps.length+' 处时间缺口未核实）':'')+' · '+range+' · '+p.source+(p.cached?'（缓存）':'')+'；画面未在此阅读操作中核对'+(p.cachedFrameTimes?.length?'；本段已有截图：'+p.cachedFrameTimes.join('、')+' 秒':'' ));
+          }else next=continuation(args[1],part);
+          setNextArgs(next);if(!full||!next||control.stop)break;
+          if(JSON.stringify(args)===JSON.stringify(next))throw Error('续读游标未推进，已停止');args=next;
+        }while(true)}catch(problem){setError(String(problem?.message??problem));if(adding)setNextArgs(args);else setText('')}finally{setLoading(false)}
+      }, [control])
 
       const loadWords = useCallback(async () => {
         setWordsLoading(true)
@@ -576,9 +630,6 @@ window.__ModuleLoader__.load({
         run(found.args())
       }, [run, loadActivity, loadWords])
 
-      useEffect(() => {
-        run(TABS[0].args())
-      }, [run])
 
       const search = useCallback(() => {
         const q = query.trim()
@@ -611,8 +662,29 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'bl-page' },
         h('div', { className: 'bl-wrap' },
           h('div', { className: 'bl-head' },
-            h('div', { className: 'bl-title' }, 'B站'),
-            h('div', { className: 'bl-hint' }, '只读：推荐/动态/历史/热门/排行、视频与专栏搜索、专栏正文、视频字幕、弹幕、评论。不会留言、不会点赞。「七七的足迹」能看到我看过什么。')),
+            h('div', { className: 'bl-title' }, 'B站 · 视频阅读'),
+            h('div', { className: 'bl-hint' }, '先读字幕；没有字幕时，已配置的本机模型会试读一分钟。摘要、章节和观众弹幕单独标注，不当作口播。')),
+          h('div', { className: 'bl-search' },
+            h('input', {
+              className: 'bl-input',
+              placeholder: '粘贴 B 站视频链接或 BV 号（也支持 cv 号读专栏）',
+              value: openId,
+              onChange: (event) => setOpenId(event.target.value),
+              onKeyDown: (event) => { if (event.key === 'Enter') open(/^\s*(cv)?\d{5,}/i.test(openId) ? 'article' : 'subtitle') },
+            }),
+            h('button', { type: 'button', className: 'bl-btn is-primary', disabled: loading || openId.trim() === '', onClick: () => open('subtitle') }, '读视频'),
+            h('button', { type: 'button', className: 'bl-btn', disabled: loading || openId.trim() === '', onClick: () => open('article') }, '看专栏'),
+            h('button', { type: 'button', className: 'bl-btn', disabled: loading || openId.trim() === '', onClick: () => open('danmaku') }, '看弹幕'),
+            h('select', {
+              className: 'bl-input bl-type',
+              title: '弹幕过滤：丢掉哈哈、问号、666 这类没信息量的弹幕',
+              value: dmFilter,
+              onChange: (event) => setDmFilter(event.target.value),
+            },
+              h('option', { value: 'auto' }, '弹幕：过滤'),
+              h('option', { value: 'strict' }, '弹幕：严格'),
+              h('option', { value: 'off' }, '弹幕：原始'))),
+          h(FrameSwitch), h(TranscriptCache),
           h('div', { className: 'bl-tabs' },
             TABS.map((item) => h('button', {
               key: item.id,
@@ -642,26 +714,8 @@ window.__ModuleLoader__.load({
               loading ? '查询中…' : '搜索'),
             h('button', { type: 'button', className: 'bl-btn', disabled: text === '' , onClick: copy },
               copied ? '已复制' : '复制结果')),
-          h('div', { className: 'bl-search' },
-            h('input', {
-              className: 'bl-input',
-              placeholder: '粘贴 cv 号看专栏正文，或 BV 号看字幕',
-              value: openId,
-              onChange: (event) => setOpenId(event.target.value),
-              onKeyDown: (event) => { if (event.key === 'Enter') open(/^\s*(cv)?\d{5,}/i.test(openId) ? 'article' : 'subtitle') },
-            }),
-            h('button', { type: 'button', className: 'bl-btn', disabled: loading || openId.trim() === '', onClick: () => open('article') }, '看专栏'),
-            h('button', { type: 'button', className: 'bl-btn', disabled: loading || openId.trim() === '', onClick: () => open('subtitle') }, '看字幕'),
-            h('button', { type: 'button', className: 'bl-btn', disabled: loading || openId.trim() === '', onClick: () => open('danmaku') }, '看弹幕'),
-            h('select', {
-              className: 'bl-input bl-type',
-              title: '弹幕过滤：丢掉哈哈、问号、666 这类没信息量的弹幕',
-              value: dmFilter,
-              onChange: (event) => setDmFilter(event.target.value),
-            },
-              h('option', { value: 'auto' }, '弹幕：过滤'),
-              h('option', { value: 'strict' }, '弹幕：严格'),
-              h('option', { value: 'off' }, '弹幕：原始'))),
+          tab==='subtitle' ? h('div',{className:'bl-hint'},coverage,' ',h('button',{type:'button',className:'bl-btn',disabled:loading||!openId.trim(),onClick:()=>run(['subtitle',openId.trim()],false,true)},'连续读完'),loading?h('button',{type:'button',className:'bl-btn',onClick:()=>{control.stop=true}},'本段后停止'):null):null,
+          tab === 'subtitle' && nextArgs ? h('button', {type:'button', className:'bl-btn', disabled:loading, onClick:()=>run(nextArgs,true)}, '接着读下一段') : null,
           error !== '' ? h('div', { className: 'bl-out bl-err' }, error) : null,
           tab === 'activity'
             ? h(ActivityView, {
@@ -692,7 +746,8 @@ window.__ModuleLoader__.load({
                 },
                 onAction: wordsAction,
               })
-              : h('div', { className: 'bl-out' }, loading ? '正在取…' : (text === '' ? '（还没有内容）' : text))))
+              : tab === 'subtitle' && text ? h(ReadingResult, {text})
+              : h('div', { className: 'bl-out' }, loading ? '正在取…' : (text === '' ? '粘贴视频链接后点「读视频」，结果会注明内容来源。' : text))))
     }
 
     function BiliIcon() {
@@ -719,7 +774,7 @@ window.__ModuleLoader__.load({
           key: PANEL_ID,
         }, BiliPage))
       },
-      __internals: { BiliPage, BiliIcon, PANEL_ID, call, callWords, mutateWords, packWords, WordsView },
+      __internals: { readingSections, continuation, BiliPage, BiliIcon, PANEL_ID, call, callWords, mutateWords, packWords, WordsView },
     }
   },
 })

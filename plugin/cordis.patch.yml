@@ -7,5 +7,4 @@
       name: dsh-bilibili
       config:
         enabled: true
-        scriptPath: 'D:\aboutAI\dsh-bilibili\bili.mjs'
         timeoutMs: 45000

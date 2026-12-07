@@ -46,7 +46,8 @@ const ctx = {
 
 await apply(ctx, { scriptPath: SCRIPT })
 
-check('注册了 14 个只读工具', tools.size === 14, String(tools.size))
+check('注册了 16 个只读工具', tools.size === 16, String(tools.size))
+check('分析入口拒绝未指定的视频', Boolean((await tools.get('bili_analyze').execute({})).error))
 check('有 bili_search', tools.has('bili_search'))
 check('有 bili_danmaku', tools.has('bili_danmaku'))
 check('有 bili_danmaku_words', tools.has('bili_danmaku_words'))

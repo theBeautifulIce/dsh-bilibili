@@ -31,15 +31,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { execFile } from 'node:child_process';
+import {framesEnabled} from './plugin/lib/frame-settings.js';
+import {collectAnalysis} from './analysis.mjs';
+import {cachedSpeech,lookupSpeech,storeSpeech} from './plugin/lib/transcript-cache.js';
+import {expandVideoRef,readingPage,subtitleRow} from './plugin/lib/reading.js';
+import {capture,frameMedia} from './frames.mjs';
+import { asrConfig } from './plugin/lib/asr-config.js';
+import { selectAudioUrl, transcribeWindow, transcribeBatch } from './local-asr.mjs';
 import { createResolver } from './subtitle-resolver.mjs';
 import { readWordsIn, writeWordsIn, resetWordsIn, addWord, removeWord, replaceWord, defaultWords } from './danmaku-words.mjs';
 
 const require = createRequire(import.meta.url);
 const qrcode = require('./vendor/qrcode.js');
 
-const ROOT = path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, '$1');
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA = path.join(ROOT, 'data');
 const COOKIE_FILE = path.join(DATA, 'cookies.json');
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -444,13 +452,23 @@ async function cmdHistory(argv) {
 // ---------- 内容解析链：字幕轨 → AI 总结 → 弹幕 → 章节 ----------
 // 抓取和校验逻辑都在 subtitle-resolver.mjs 里（那边知道 player/v2 会返回诱饵字幕轨），
 // 这里只负责把结果打印成人能读的样子。
-const resolver = createResolver({ readCookieHeader: () => cookieHeader(loadCookies()) });
+const asr = asrConfig(ROOT);
+const speechOptions = asr && {
+    ...asr, userAgent: UA,
+    audioUrl: async ({bvid,cid}) => {
+      const j = await api(await signWbi('https://api.bilibili.com/x/player/wbi/playurl', { bvid,cid,qn:64,fnval:16 }));
+      return selectAudioUrl(j.data?.dash?.audio || []);
+    },
+};
+const localSpeech = asr && ((meta,start)=>cachedSpeech(ROOT,meta,start,asr,()=>transcribeWindow(meta,start,speechOptions)));
+const batchSpeech = asr && (async(meta,starts)=>(await transcribeBatch(meta,starts,speechOptions)).map(b=>storeSpeech(ROOT,meta,asr,b)));
+const resolver = createResolver({readCookieHeader:()=>cookieHeader(loadCookies()),transcribe:localSpeech});
 
 /** 主人自己改的那份过滤词表（面板里增删改的就是它），没有就内置默认。 */
 const words = readWordsIn(DATA);
 
 const SUBTITLE_MODES = new Set(['auto', 'transcript', 'summary', 'both']);
-const SUBTITLE_SOURCES = new Set(['auto', 'subtitle', 'conclusion', 'danmaku', 'chapters']);
+const SUBTITLE_SOURCES = new Set(['auto', 'asr', 'subtitle', 'conclusion', 'danmaku', 'chapters']);
 /** 弹幕过滤档位：auto(默认, 去硬噪音+短句+重复) | strict(连口头禅也去) | off(不过滤) */
 const DANMAKU_FILTERS = new Set(['auto', 'strict', 'off']);
 
@@ -470,6 +488,7 @@ const clock = (s) => {
 };
 
 function sourceLabel(block) {
+  if (block.kind === 'asr') return '本机语音转写（机器识别，可能有误）';
   if (block.kind === 'subtitle') return block.isAi ? '字幕轨（AI 自动生成）' : '字幕轨（UP 上传）';
   if (block.kind === 'danmaku') return '弹幕（观众评论，非视频口播）';
   if (block.kind === 'conclusion') return 'AI 总结';
@@ -512,10 +531,19 @@ function danmakuNote(block) {
   return '（原始 ' + block.rawCount + ' 条，过滤掉 ' + dropped + ' 条' + (parts ? '：' + parts : '') + '）';
 }
 
-function printBlock(block, maxChars, skipLines) {
+function printBlock(block, maxChars, skipLines, offset = 0, duration = 0) {
+  if (block.kind === 'asr') {
+    console.log('已识别 ' + clock(block.start) + '–' + clock(block.end) + ' / ' + clock(duration) + (block.cached?'；复用本地转写':'；本段耗时 ' + block.elapsed.toFixed(1) + ' 秒'));
+    if (!block.lines.length) console.log('本段未识别到语音。');
+    for (const line of block.lines) console.log('[' + clock(line.from) + '] ' + line.content);
+    if (block.end < duration) console.log('续读：source=asr start=' + block.end + '（按本段速度估算剩余约 ' + block.eta + ' 秒）');
+    return;
+  }
   if (block.kind === 'subtitle') {
     console.log('字幕轨: ' + block.lan + '(' + (block.lanDoc || '') + ')');
-    printTimed(block.lines || [], maxChars, '行');
+    const text = (block.lines || []).map(subtitleRow).join('\n');
+    console.log(text.slice(offset, offset + maxChars));
+    if (offset + maxChars < text.length) console.log('续读：source=subtitle offset=' + (offset + maxChars));
     return;
   }
   if (block.kind === 'conclusion') {
@@ -559,6 +587,22 @@ function emptyNote(mode, source) {
   return '服务端没有字幕轨，也没有弹幕或章节可用。';
 }
 
+async function cmdAnalyze(argv){
+  let id=argv._[0];const mid=argOf(argv,'--mid','');
+  if(mid){if(!/^\d+$/.test(mid))throw Error('UP 主 mid 应为数字');
+    const j=await api(await signWbi('https://api.bilibili.com/x/space/wbi/arc/search',{mid,ps:5,pn:1,order:'pubdate'}));
+    const newest=[...(j.data?.list?.vlist||[])].sort((a,b)=>Number(b.created)-Number(a.created))[0];
+    if(j.code!==0||!newest?.bvid)throw Error('未找到该 UP 主可读取的最新投稿');id=newest.bvid;
+  }
+  const ref=await expandVideoRef(id),bvid=await resolveBvid(ref.id),resume=Number(argOf(argv,'--start',0));
+  if(!Number.isSafeInteger(resume)||resume<0||resume%60!==0)throw Error('续读起点须照抄 next.start');
+  const question=argOf(argv,'--question','').slice(0,500),mode=argOf(argv,'--mode','quick');
+  console.log(JSON.stringify(await collectAnalysis({id:bvid,question,mode,start:resume,focus:ref.time}, {
+    resolve:(id,start)=>resolver.resolve(id,{mode:'auto',start,words}),read:localSpeech,readBatch:batchSpeech,cached:(meta,t)=>lookupSpeech(ROOT,meta,t,asr),chapters:async(meta)=>(await resolver.tryChapters(meta))?.chapters||[],
+    frameTimes:({bvid})=>{if(!framesEnabled(ROOT)||!/^BV[0-9A-Za-z]{10}$/.test(bvid))return [];try{return fs.readdirSync(path.join(ROOT,'data','frames',bvid)).filter(n=>/^\d+\.jpg$/.test(n)).map(n=>parseInt(n))}catch{return []}}
+  })));
+}
+
 async function cmdSubtitle(argv) {
   const id = argv._[0];
   if (!id) return console.log('需要 bvid/av 号');
@@ -570,18 +614,29 @@ async function cmdSubtitle(argv) {
   const filter = DANMAKU_FILTERS.has(rawFilter) ? rawFilter : 'auto';
   const maxChars = Math.max(500, Math.min(Number(argOf(argv, '--chars', 8000)) || 8000, 20000));
   const maxTries = Math.max(1, Math.min(Number(argOf(argv, '--max-tries', 10)) || 10, 30));
-  const bvid = await resolveBvid(id);
-  const r = await resolver.resolve(bvid, { mode, source, maxTries, filter, words });
+  const ref=await expandVideoRef(id), bvid=await resolveBvid(ref.id);
+  const start=Number(argOf(argv,'--start',ref.time));
+  let offset = Math.max(0, Math.floor(Number(argOf(argv,'--offset',0)) || 0));
+  const r = await resolver.resolve(bvid, { mode, source, maxTries, filter, words, start });
+  if(start>0 && !offset){const sub=r.blocks.find(b=>b.kind==='subtitle');if(sub){for(const l of sub.lines){if((l.to??l.from)>=start)break;offset+=subtitleRow(l).length+1}}}
+  const progress=readingPage(r,offset,maxChars);
+  if(framesEnabled(ROOT)&&progress.range&&/^BV[0-9A-Za-z]{10}$/.test(bvid)){
+    try{progress.cachedFrameTimes=fs.readdirSync(path.join(ROOT,'data','frames',bvid)).filter(n=>/^\d+\.jpg$/.test(n)).map(n=>parseInt(n)).filter(t=>t>=progress.range[0]&&t<=progress.range[1]).sort((a,b)=>a-b)}catch{progress.cachedFrameTimes=[]}
+  }
+  const finish=()=>{if(argOf(argv,'--format','')==='page')console.log('@bili-page '+JSON.stringify(progress))};
+  const notes = [r.trackNote,r.asrNote].filter(Boolean);
   if (!r.ok) {
-    if (!r.meta) return console.log('失败: ' + (r.reason || '取不到视频信息'));
-    return printEmpty(r.meta, emptyNote(mode, source));
+    if (!r.meta) {console.log('失败: ' + (r.reason || '取不到视频信息'));return finish()}
+    printEmpty(r.meta, [...notes, source === 'asr' ? '没有取得本机转写。' : emptyNote(mode, source)].join('\n'));return finish();
   }
   printHead(r.meta, r.blocks.map(sourceLabel));
+  for (const note of notes) console.log(note);
   const hasSubtitle = r.blocks.some((b) => b.kind === 'subtitle');
   for (const block of r.blocks) {
     if (r.blocks.length > 1) console.log('');
-    printBlock(block, maxChars, hasSubtitle);
+    printBlock(block, maxChars, hasSubtitle, offset, r.meta.duration);
   }
+  finish();
 }
 
 async function cmdDanmaku(argv) {
@@ -686,6 +741,22 @@ async function cmdWords(argv) {
   const saved = writeWordsIn(DATA, next);
   console.log('已保存（生效：硬噪音 ' + saved.hard.length + ' 条，口头禅 ' + saved.soft.length + ' 条；我加的 ' + saved.custom.hard.length + '/' + saved.custom.soft.length + ' 条）');
 }
+async function cmdFrames(argv) {
+  const bv=argv._[0], list=argOf(argv,'--times',null), start=Number(argOf(argv,'--start',0));
+  let meta,media;
+  const load=async()=>{
+    if(!media){
+      meta??=await resolver.viewMeta(bv);
+      const j=await api(await signWbi('https://api.bilibili.com/x/player/wbi/playurl',{bvid:bv,cid:meta.cid,qn:64,fnval:16}));
+      const tracks=j.data?.dash?.video || [];const best=tracks.filter(v=>v.height<=720).sort((a,b)=>b.height-a.height)[0] || tracks[0];
+      if(!best)throw Error('当前视频没有可读的 DASH 画面');
+      media=frameMedia(selectAudioUrl(tracks.filter(v=>v.height===best.height)),UA);
+    }return media;
+  };
+  const result=await capture(ROOT,bv,{start,purpose:argOf(argv,'--purpose',list===null?'diagram':'followup'),times:list===null?undefined:String(list).split(',').map(Number)}, {
+    duration:async()=>{meta=await resolver.viewMeta(bv);return meta.duration},scan:async(...args)=>(await load()).scan(...args),shot:async(...args)=>(await load()).shot(...args)
+  });console.log(JSON.stringify(result));
+}
 async function cmdPlayurl(argv) {
   const id = argv._[0];
   const qn = argOf(argv, '--qn', '80');
@@ -713,7 +784,7 @@ async function main() {
   const rest = raw.slice(1);
   const positional = rest.filter((a) => !a.startsWith('--'));
   const argv = { raw, _: positional, indexOf: (x) => raw.indexOf(x) };
-  const table = { login: cmdLogin, me: cmdMe, search: cmdSearch, info: cmdInfo, hot: cmdHot, rank: cmdRank, comments: cmdComments, up: cmdUp, feed: cmdFeed, dynamic: cmdDynamic, history: cmdHistory, subtitle: cmdSubtitle, danmaku: cmdDanmaku, chapters: cmdChapters, words: cmdWords, article: cmdArticle, playurl: cmdPlayurl };
+  const table = { analyze:cmdAnalyze, frames: cmdFrames, login: cmdLogin, me: cmdMe, search: cmdSearch, info: cmdInfo, hot: cmdHot, rank: cmdRank, comments: cmdComments, up: cmdUp, feed: cmdFeed, dynamic: cmdDynamic, history: cmdHistory, subtitle: cmdSubtitle, danmaku: cmdDanmaku, chapters: cmdChapters, words: cmdWords, article: cmdArticle, playurl: cmdPlayurl };
   const fn = table[cmd];
   if (!fn) { console.log('commands: ' + Object.keys(table).join(', ')); process.exit(1); }
   await fn({ ...argv, _: positional, indexOf: (x) => raw.indexOf(x) });

@@ -1,7 +1,7 @@
 {
   "name": "dsh-bilibili",
-  "version": "0.4.0",
-  "description": "让 DeepSeek Harness 的 agent 自己逛 B 站：搜视频、看详情、读评论、看首页推荐/热门榜/关注动态/观看历史、读视频内容（字幕/AI 总结/弹幕/章节），并把看过的记成「七七的足迹」给主人看；弹幕过滤词表可在面板里自己增删改。只读，不点赞不留言不发弹幕。",
+  "version": "0.5.0",
+  "description": "在 DeepSeek Harness 中只读分析 B 站视频：校验字幕、本机语音转写、带时间点的证据和按需关键帧。",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -11,14 +11,12 @@
   },
   "meta": {
     "title": "B站只读浏览 (dsh-bilibili)",
-    "description": "给 agent 一双看 B 站的眼睛：搜索、视频详情、评论、首页推荐、热门/排行、关注动态、观看历史、UP 主投稿、读视频内容（字幕/AI 总结/弹幕/章节）。全程只读——不点赞、不投币、不收藏、不转发、不留言、不发弹幕。"
+    "description": "在 DeepSeek Harness 中只读分析 B 站视频：校验字幕、本机语音转写、带时间点的证据和按需关键帧。"
   },
   "files": [
     "index.js",
     "client.js",
-    "lib/api.js",
-    "lib/activity.js",
-    "lib/words.js",
+    "lib",
     "cordis.patch.yml",
     "README.md"
   ],

@@ -1,0 +1,10 @@
+import {appendActivity,buildRecord} from './activity.js';
+export const answerGuide='回答先给一句结论，再给最重要的2–3条依据并链接实际时间点。分清作者主张、画面可证实之处、你的判断；不能把作者主张当已独立核实的事实。partial 只能作阶段性结论，说明未读范围；clues 不是口播。excerpted 是选段，不代表所有论据已呈现。不要把无匹配说成作者未提及。subtitleTrackRead 仅说明已读取整条字幕轨；track-read 不等于音视频全程核实。uncheckedGaps 是未核实的明显字幕缺口，不等于无语音。引用 quote 对应句的 url，text 只作上下文；保留足以改变结论的反例。专名、数字或操作位置影响答案且 frameHints 有画面线索时，先核对一张：reused=true 用 diagram 加 times:[time] 精确复用，name/number 新图同样只取一张；不是用户追问不要占用保留额度。看清才据图校正并在结论旁贴 evidence.markdown，看不清或不可看就标未核实，不猜。无需展示常规调用日志。';
+export function analyzeTool(ctx,script,run){return {name:'bili_analyze',description:'请求分析、总结、对比、查论据时首选。直接给 bvid 或 UP 主 mid（取最新投稿），二选一。插件内部取材、复用缓存并返回时间点证据，由当前 DSH 会话回答，不另调模型。'+answerGuide,
+  parameters:{type:'object',properties:{bvid:{type:'string',description:'BV、av 或 B站视频链接'},mid:{type:'string',description:'按发布时间选该 UP 主最新可见投稿'},mode:{type:'string',enum:['quick','full'],description:'quick 默认：字幕或缓存直接读全；长视频首次读取最多补3段。用户要全片分析、结尾、反例或穷尽性结论用 full，未读完照 next 续读。'},question:{type:'string',maxLength:500,description:'原问题，具体比较对象或限定条件；通篇总结可省略'},start:{type:'integer',minimum:0,description:'仅用于续读，照抄 next.start'}}},
+  output:{schema:{type:'object',properties:{material:{type:'object',additionalProperties:true},error:{type:'string'}}},render:(_a,v)=>[{type:'text',text:v.error||JSON.stringify(v.material)}]},
+  async execute(args,exec){if(args.mode!==undefined&&!['quick','full'].includes(args.mode))return {error:'mode 仅支持 quick 或 full'};if(Boolean(args.bvid)===Boolean(args.mid))return {error:'请提供视频或 UP 主 mid，二选一。'};
+    const a=['analyze',String(args.bvid||'latest'),'--mode',args.mode==='full'?'full':'quick'];if(args.mid)a.push('--mid',String(args.mid));if(args.question)a.push('--question',String(args.question).slice(0,500));if(args.start!==undefined)a.push('--start',String(args.start));
+    const begin=Date.now(),r=await run(script,a,440000,exec?.signal);if(r.code!==0)return {error:r.err.trim()||'取材失败'};
+    const m=JSON.parse(r.out);try{appendActivity(script,buildRecord('bili_analyze',{bvid:m.bvid},'# '+m.title,Date.now()-begin,true))}catch{}return {material:m};
+  }};}

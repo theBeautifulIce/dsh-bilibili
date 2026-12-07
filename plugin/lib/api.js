@@ -1,3 +1,5 @@
+import {cacheStats,clearSpeech} from './transcript-cache.js'
+import {decodePage,expandVideoRef} from './reading.js'
 /**
  * dsh-bilibili 的侧边栏（浏览器）接口。
  *
@@ -10,6 +12,8 @@
  *   - 只信任回环/同源请求（isTrustedRequest），挡掉跨站；
  *   - 唯一的写入口是本机的弹幕过滤词表（/dsh-bilibili/api/words），不碰 B 站账号。
  */
+import {framesEnabled,setFrames} from './frame-settings.js'
+import { asrConfig } from './asr-config.js'
 import { spawn } from 'node:child_process'
 import { dirname } from 'node:path'
 import { readActivity } from './activity.js'
@@ -36,6 +40,15 @@ export function mountApi(webServer, options = {}) {
     path: API_PATH,
     handler: (req, res) => {
       const url = String(req?.url ?? '')
+      if(url.split('?')[0]===API_PATH+'/transcripts'){
+        (async()=>{if(!isTrustedRequest(req))return sendJson(res,403,{ok:false});const root=dirname(script);
+          if(req.method==='GET')return sendJson(res,200,{ok:true,value:cacheStats(root)});
+          if(req.method==='POST' && /^application\/json(?:;|$)/i.test(req.headers['content-type']||'') && (await readJsonBody(req))?.action==='clear')return sendJson(res,200,{ok:true,value:clearSpeech(root)});
+          sendJson(res,400,{ok:false})})().catch(()=>sendJson(res,500,{ok:false}));return
+      }
+      if (url.split('?')[0] === API_PATH+'/frame-settings') {
+        handleFrameSettings(req,res,dirname(script)).catch(()=>sendJson(res,500,{ok:false,error:{message:'关键帧设置读写失败'}}));return
+      }
       if (url.includes('/words')) {
         handleWords(req, res, script, log).catch((error) => {
           log('warn', `词表接口异常：${message(error)}`)
@@ -99,6 +112,15 @@ async function handleWords(req, res, script, log) {
   sendJson(res, result.ok === true ? 200 : 400, result)
 }
 
+async function handleFrameSettings(req,res,root){
+  if(!isTrustedRequest(req))return sendJson(res,403,{ok:false,error:{message:'请求来源不受信任'}})
+  if(req.method==='GET')return sendJson(res,200,{ok:true,value:{enabled:framesEnabled(root)}})
+  if(req.method!=='POST')return sendJson(res,405,{ok:false,error:{message:'仅支持 GET / POST'}})
+  if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return sendJson(res,415,{ok:false,error:{message:'需要 JSON'}})
+  const body=await readJsonBody(req);if(typeof body?.enabled!=='boolean')return sendJson(res,400,{ok:false,error:{message:'需要布尔值 enabled'}})
+  sendJson(res,200,{ok:true,value:setFrames(root,body.enabled)})
+}
+
 function clampLimit(url) {
   let raw = ''
   try {
@@ -127,6 +149,7 @@ async function handle(req, res, script, timeoutMs, log) {
     sendJson(res, 400, { ok: false, error: { code: 'bad_command', message: `不支持的命令：${args[0] ?? '(空)'}` } })
     return
   }
+  if(['subtitle','danmaku','info','comments'].includes(args[0])){try{const ref=await expandVideoRef(args[1]);args[1]=ref.id;if(ref.time && args[0]==='subtitle'&&!args.includes('--start'))args.push('--start',String(ref.time))}catch(e){return sendJson(res,400,{ok:false,error:{code:'invalid_link',message:e.message}})}}
   if (args.length > MAX_ARGS) {
     sendJson(res, 400, { ok: false, error: { code: 'too_many_args', message: '参数过多' } })
     return
@@ -137,14 +160,15 @@ async function handle(req, res, script, timeoutMs, log) {
       return
     }
   }
-  const result = await runScript(script, args, timeoutMs)
+  if(args[0]==='subtitle')args.push('--format','page');
+  const result = await runScript(script, args, args[0] === 'subtitle' && asrConfig(dirname(script)) ? Math.max(timeoutMs,200000) : timeoutMs)
   const text = (result.out || '').trim()
   if (result.code !== 0 && text === '') {
     sendJson(res, 502, { ok: false, error: { code: 'script_failed', message: (result.err || '').trim() || `退出码 ${result.code}` } })
     return
   }
   log('info', `api ${args[0]} ${result.code === 0 ? 'ok' : `partial(${result.code})`}`)
-  sendJson(res, 200, { ok: true, value: { text, code: result.code } })
+  sendJson(res, 200, { ok: true, value: { ...(args[0]==='subtitle'?decodePage(text):{text}), code: result.code } })
 }
 
 /** 只认回环；自定义协议（dsh-app://）的页面 origin 不参与 host 比较。 */

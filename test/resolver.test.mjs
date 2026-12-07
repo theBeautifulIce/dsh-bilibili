@@ -259,5 +259,13 @@ console.log('轨道清单带出来：')
   check('track 带 id_str', r.tracks[0]?.id_str === '42', JSON.stringify(r.tracks[0]))
 }
 
+{
+  const calls = []
+  const R = createResolver({fetchImpl: makeFetch({view:viewBase,player:[],playerCalls:0}),readCookieHeader:()=>'', transcribe:async (meta,start)=>{calls.push([meta.cid,start]);return {kind:'asr',lines:[]}}})
+  check('无字幕走本机试读', (await R.resolve(VIEW_BV)).source === 'asr')
+  check('强制续读指定秒数', (await R.resolve(VIEW_BV,{source:'asr',start:60})).source === 'asr' && calls[1]?.[1] === 60)
+  await R.resolve(VIEW_BV,{source:'subtitle'})
+  check('强制字幕不启动 ASR',calls.length===2)
+}
 console.log(failed === 0 ? '\n全部通过' : '\n失败 ' + failed + ' 条')
 process.exit(failed === 0 ? 0 : 1)

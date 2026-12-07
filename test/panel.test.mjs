@@ -48,6 +48,10 @@ function loadClient() {
 
 const module = loadClient()
 const internals = module.__internals
+check('阅读页按来源和标题拆分结果', internals.readingSections?.('# 示例\nbvid BV1 | UP 作者 | 时长 1:30 | 来源 字幕轨\n[00:01] 正文')?.[0]?.source === '字幕轨')
+check('续读保留原视频和秒数', JSON.stringify(internals.continuation('BV1','续读：source=asr start=60（估算）')) === JSON.stringify(['subtitle','BV1','--source','asr','--start','60']))
+check('字幕续读按字符而非秒', internals.continuation('BV1','续读：source=subtitle offset=8000')[4] === '--offset')
+check('末页没有续读', internals.continuation('BV1','[01:00] 完') === null)
 
 console.log('面板结构：')
 {

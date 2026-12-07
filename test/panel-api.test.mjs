@@ -139,6 +139,12 @@ console.log('面板 mutateWords ↔ 接口 POST /words：')
   check('空词会抛错且带提示', threw.includes('不能为空'), threw)
 }
 
+{
+  const url=origin+'/dsh-bilibili/api';const req=async(args)=>(await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({args})})).json();
+  const rejected=await req(['subtitle','https://www.bilibili.com/video/BV19uW76YE7B/?p=2&t=54']);check('面板分P不会静默回到P1',rejected.error?.message.includes('分P'));
+  const bad=await req(['search','any?unsafe']);check('搜索校验没有被放宽',bad.error?.code==='bad_arg');
+  const stats=await (await fetch(url+'/transcripts')).json();check('缓存面板能读取统计',stats.ok&&Number.isSafeInteger(stats.value.entries));
+}
 server.close()
 console.log(failed === 0 ? '\n全部通过' : '\n失败 ' + failed + ' 条')
 process.exit(failed === 0 ? 0 : 1)

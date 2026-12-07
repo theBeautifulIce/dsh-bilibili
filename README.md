@@ -1,153 +1,129 @@
-# dsh-bilibili
+# dsh-bilibili · B 站视频分析插件
 
-给 [DeepSeek Harness](https://github.com/deepseek-ai) 的 agent 一双看 B 站的眼睛。**只读**：能搜索、看视频详情与评论、看首页推荐/热门/排行/关注动态/观看历史、看 UP 主投稿，以及**读视频内容**（字幕轨 → AI 总结 → 弹幕 → 章节 四级降级）——不点赞、不投币、不收藏、不转发、不留言、不发弹幕。
+让 DeepSeek Harness（DSH）回答「这期讲了什么、依据在哪里、哪些地方需要看图」。插件读取 B 站，**不点赞、不收藏、不投币、不评论**。转写在本机执行，最后的分析由当前会话模型完成。关键帧默认关闭。
 
-## 结构
+## 安装 v0.5.0（人和智能体都从这里开始）
 
-```
-bili.mjs              全部抓取逻辑（登录、搜索、详情、评论、feed、排行、历史、视频内容），命令行可直接跑
-subtitle-resolver.mjs 视频内容解析链：字幕轨 → AI 总结 → 弹幕 → 章节（字幕轨按 id_str 交叉校验，防串台）
-danmaku-filter.mjs    弹幕去噪：丢掉哈哈/问号/666 这类没信息量的弹幕（auto/strict/off 三档）
-danmaku-words.mjs     过滤词表的存储层：内置词 / 我的词 / 已屏蔽三块，存 data/danmaku-words.json
-subtitle-research.md  AI 字幕能力的技术探索报告（覆盖率、命中判据、限制）
-probe.mjs             接口连通性探针
-probe-subtitle.mjs    字幕链路的 CLI 探针
-vendor/qrcode.js      扫码登录用的二维码生成库（Kazuhiko Arase, MIT）
-plugin/index.js       插件主体：注册只读工具 + 挂侧边栏接口 + 记足迹
-plugin/client.js      左侧边栏「B站」图标与整页（无构建，浏览器直跑）
-plugin/lib/api.js     侧边栏接口 /dsh-bilibili/api（命令白名单 + 回环校验）、/dsh-bilibili/api/activity（足迹）、/dsh-bilibili/api/words（词表）
-plugin/lib/activity.js  足迹：写读本机 activity.jsonl、把 bili.mjs 输出压成「看了什么」
-plugin/lib/words.js    词表读写（面板用）：加/删/改/恢复默认
-plugin/cordis.patch.yml  插件在 bundle 里的注入补丁
-plugin/README.md      插件安装与边界说明（详细）
-test/activity.test.mjs  足迹解析/写读/接口自测（node test/activity.test.mjs）
-test/tool.test.mjs      端到端自测：假 ctx 挂插件，真跑一次工具看足迹落盘
-test/resolver.test.mjs  解析链自测（假 fetch，不联网）：防串台、降级规则、弹幕 protobuf、弹幕过滤
-test/danmaku-filter.test.mjs 弹幕去噪自测（不联网）：classify 判定、三档过滤、重复折叠、自定义词
-test/words.test.mjs    过滤词表自测（不联网）：存储层、插件侧读写、/words 接口
-test/panel.test.mjs    面板自测（不联网）：用 React 替身渲染「过滤词表」页签，验证增删改按钮都发出正确动作
-test/panel-api.test.mjs 面板↔接口契约自测（不联网）：真起 HTTP 服务器挂真路由，用面板自己的 callWords/mutateWords 去打
-live-accept.mjs      重启 DSH 后的一键验收脚本（打本机回环，验 /words 接口全部分支；旧代码时提示要重启）
-data/                 登录态 cookies.json 与运行产物 activity.jsonl（.gitignore，不入库）
-```
+1. **准备环境。** 需要可加载本地插件的 DSH 桌面端，以及能运行 CLI 的 Node.js（本版在 Windows / Node 26 验收）。基础字幕和浏览不依赖 Python、FFmpeg 或语音模型。安装位置需要可写，并能访问 B 站。
+2. **拿完整项目，不要只复制插件子目录。** 下载 [Release 的完整 ZIP](https://github.com/theBeautifulIce/dsh-bilibili/releases/download/v0.5.0/dsh-bilibili-v0.5.0.zip) 解压到长期保留的目录，或执行：
 
-工具与侧边栏面板调用同一个 `bili.mjs`，两边看到的内容必然一致。
+~~~powershell
+git clone --branch v0.5.0 https://github.com/theBeautifulIce/dsh-bilibili.git
+cd dsh-bilibili
+node --version
+node bili.mjs words list
+~~~
 
-## 七七的足迹
+   验收：同一级有 `bili.mjs`、`vendor/` 和 `plugin/`；最后一条能列出词表。这一步不联网，不需要安装 npm 依赖。
+3. **挂载到目标 DSH profile。** 使用 DSH 插件市场的本地安装/本地链接入口，选择 **`<项目根>/plugin`**（含 `package.json` 和 `cordis.patch.yml`），不是项目根目录。按宿主提示完成安装并重启，开新会话刷新工具。不要手改 profile 的 package.json、不要另建 junction，也不要在运行中的 DSH profile 里执行 pnpm install。插件默认从自身目录的上一级寻找 CLI；如果宿主复制而非链接插件，或升级后保留了旧路径，请在插件配置中把 `scriptPath` 指向此项目的 `bili.mjs` **绝对路径**。
+4. **需要登录态时让用户本人扫码。** 在项目根运行 `node bili.mjs login`，打开终端打印的本机二维码地址，用 B 站 App 确认，再用 `node bili.mjs me` 验证。不要向用户索取 Cookie，不要上传二维码、日志或 data 目录。未登录会影响个性化内容及部分视频接口。
+5. **验证是否装对。** 左侧出现「B站」面板；新会话可见 `bili_analyze`、`bili_subtitle`、`bili_frames`。可先试「概览 BV1VKbN61EME，给我两条带时间点的依据」。无字幕转写和截图是可选能力，配置见下文。
 
-主人能看见「我能看到什么」，也想看见「你都看了什么」。于是每次 agent 调用只读工具时，插件顺手把这一笔记到本机：
+## 智能体调用速查（工具名和参数示例）
 
-```
-data/activity.jsonl     每行一条：时间、工具、动作、目标、标题、条目、耗时、成功与否
-```
+| 用户目标 | 首选工具和调用方法 |
+|---|---|
+| 概览 / 完整分析 / 找反例 | `bili_analyze({bvid:"BV1VKbN61EME", mode:"full", question:"作者为什么这样设计？"})`；快速概览用 quick。按 coverage 标注已读范围，不把 partial 当整期。 |
+| 分析某 UP 最新投稿 | `bili_analyze({mid:"数字UID", mode:"quick"})`。mid 与 bvid 二选一；找 UP 或投稿列表用 bili_search、bili_up。 |
+| 核对原话 / 读完整字幕 | `bili_subtitle({bvid:"BV1VKbN61EME"})`；照抄 progress.next 续读。完整分析一般不用逐页调这个工具。 |
+| 架构图、按钮、给用户看图 | 用户在面板启用后调 `bili_frames({bvid:"BV1VKbN61EME",purpose:"diagram",times:[54]})`。只解释实际看清的图；用户要看图时，把 evidence.markdown 原样放在正文。 |
+| 视频、专栏、观众反应 | bili_video、bili_article、bili_comments、bili_danmaku。弹幕和评论不是作者口播。 |
+| 浏览与账号 | bili_feed、bili_dynamic、bili_history、bili_hot、bili_rank、bili_me。bili_danmaku_words 只管理本地过滤词。 |
 
-- 只有 **agent 的工具调用** 会入账；主人在面板里自己点的浏览不算（那不是「我看的」）。
-- 面板多一个「七七的足迹」页签，按天分组，条目带 B 站链接。
-- 只写本机文件，不碰 B 站账号，也不入库（`data/` 已 gitignore）。
-- 改完插件要**重启 DSH** 才会生效（服务端代码与前端 bundle 都是启动时装载的）。
+命令行等价示例（在项目根执行）：
 
-## 读视频内容（字幕 → AI 总结 → 弹幕 → 章节）
+~~~powershell
+node bili.mjs analyze BV1VKbN61EME --mode full --question "哪些细节能回到原视频核对？"
+node bili.mjs subtitle BV1VKbN61EME --source subtitle --chars 800
+~~~
 
-```powershell
-node D:\aboutAI\dsh-bilibili\bili.mjs subtitle BV1xx411c7mD            # 自动降级
-node D:\aboutAI\dsh-bilibili\bili.mjs subtitle BV1xx411c7mD --mode transcript   # 只认真转写，没有就说没有
-node D:\aboutAI\dsh-bilibili\bili.mjs subtitle BV1xx411c7mD --mode both --chars 20000
-node D:\aboutAI\dsh-bilibili\bili.mjs danmaku  BV1xx411c7mD --n 50
-node D:\aboutAI\dsh-bilibili\bili.mjs danmaku  BV1xx411c7mD --filter strict   # 更狠
-node D:\aboutAI\dsh-bilibili\bili.mjs danmaku  BV1xx411c7mD --filter off      # 原始全给
-node D:\aboutAI\dsh-bilibili\bili.mjs chapters BV1xx411c7mD
-```
+## 本机语音转写：先测一分钟，再决定是否读完
 
-两条重要规矩：
+有可验证字幕时不用跑模型；没有字幕才启用可选的本机识别。插件不会安装模型，也不会把音频上传给转写服务。需要能播放该视频的 B 站访问权限；暂支持第一分 P 的 DASH 音频，不识别纯画面文字。
 
-- **弹幕是观众留言，不是视频里的口播。** `--mode transcript` 不会拿弹幕冒充转写；自动降级时弹幕会被明确标成「弹幕（观众评论，非视频口播）」。
-- **字幕轨会串台。** `/x/player/v2` 会随机返回别的视频的字幕轨，所以这里只接受「id_str 与本视频 `view.subtitle.list` 对得上」的那一条；列表为空时一条都不收。详见 [subtitle-research.md](subtitle-research.md)。
+**此项目的默认安装位置**：`data/asr/ggml-large-v3-turbo-q5_0.bin` 和 `data/asr/engine/whisper-cli.exe`（与发行包 DLL 同目录）。两者放好后，CLI、工具和面板会自动使用，无需配置系统环境变量。`data/` 不进入 Git；换机器要重新安装。环境变量优先于默认位置。
 
-## 弹幕去噪（别把「哈哈」灌进上下文）
+以下是换机器或使用自选模型时的手工配置步骤：
 
-弹幕里一半是刷屏噪音。`danmaku-filter.mjs` 是一套纯规则过滤器，默认档位 `auto`：
+1. 安装 FFmpeg，并确认 `ffmpeg -version` 可用。从 [whisper.cpp](https://github.com/ggml-org/whisper.cpp) 准备支持 JSON 输出的 `whisper-cli` 和本地多语言 GGML 模型（中文不要选 `.en` 模型）。要用 NVIDIA 显卡须选支持 CUDA 的构建。
+2. 在启动 DSH 的环境里设置以下变量，完全退出并重新启动 DSH。未配置时，站内摘要、弹幕、章节仍可用。
 
-| 丢掉的东西 | 判定 |
-| --- | --- |
-| 纯笑声 | 整条只由「哈呵嘻嘿吼嗷呜噢喔嗯哼嗨额呃唷噶咯啊阿呀哟哦」+ 标点拼成（「哈哈哈」「啊哈哈哈哈」） |
-| 纯符号 / 纯数字 / 纯字母 / 纯表情 | 没有汉字字母数字，或只剩 `[笑哭]` `(doge)` 这类 token |
-| 口水词 | 已缓存 / 前排 / 沙发 / 打卡 / 签到 / 已阅 / 一键三连 / 爷青回 / 泪目 / awsl / 6666 / 2333 … |
-| 过短 | 少于 3 个字（「文明」「难说」「牛逼」） |
-| 重复 | 同一句话只留最早的一条 |
-| 口头禅（仅 `strict`） | 好家伙 / 离谱 / 绷不住了 / 笑死 / 绝了 / 太强了 … |
+~~~powershell
+$env:BILI_ASR_MODEL = 'D:\models\ggml-small.bin'
+$env:BILI_WHISPER_BIN = 'D:\whisper\whisper-cli.exe' # 在 PATH 中则可省略
+node bili.mjs subtitle BV1GJ411x7h7 --source asr --start 0
+~~~
 
-三档：
+3. 面板贴 BV 号或视频长链接，点击「读视频」。机器转写每次最多 60 秒，显示覆盖时间、本段耗时和估算剩余时间；点「接着读下一段」会追加而不是覆盖。字幕按字符分页。智能体使用同一个 `bili_subtitle`，将结果末尾的 `source / start` 或 `source / offset` 原样传回即可。强制 `source=subtitle` 不启动模型，强制 `source=asr` 不回退成弹幕。
 
-- `auto`（默认）：去硬噪音 + 短句 + 重复。实测 2296 条 → 1341 条（去掉 41%），有信息量的讨论全留着。
-- `strict`：连口头禅和 4 字以内的短句一起去，2296 → 923 条。
-- `off`：原始全给（要自己看刷屏就选它）。
+### 本项目使用的模型与实测效果
 
-不会误伤正文：像「这不是常规操作吗？哈哈哈哈哈哈」这种带内容的行不会被当成纯笑声丢掉。输出会写明「原始 N 条，过滤掉 M 条：笑声276、过短334…」。
+使用 **Whisper large-v3-turbo Q5_0 多语言版**（574,041,195 字节）和 whisper.cpp **b5907 / CUDA 12.4**。选择它是为兼顾中文口播识别和速度，并非声称它在所有模型中最快。已确认本机 RTX 4070 Laptop（8 GB）使用 CUDA 后端。识别在本地进行，临时音频处理后删除。
 
-## 过滤词表（主人自己增删改，0.4.0 起）
+在没有字幕轨的 [《睡前消息》BV19uW76YE7B](https://www.bilibili.com/video/BV19uW76YE7B) 上，插件自动切到本机识别。整条 **34 分 07 秒**的视频分 **35 段**读完，返回带时间戳的 **11,862 个字符**（含标点），端到端耗时 **4 分 55 秒**，约 **6.9 倍实时速度**。计时包含取流、解码、每段启动模型和识别，不含初次安装下载。按这一条样本换算，类似口播 1 万字符约 4 分 10 秒，不是其他视频或硬件的速度保证。
 
-规则挡不住的词，主人可以自己加。侧边栏面板多了一个「过滤词表」页签，改一次，**面板看弹幕、agent 读弹幕、命令行读弹幕**三处都生效：
+转写适合定位内容，不等同于人工字幕：中文科普样本中英文公司名有误识别，引用专名、数字时应复核原声。速度测试没有测字错率；纯画面中的图示也不会被语音模型读出。
 
-```
-data/danmaku-words.json   { version:2, updatedAt, custom:{hard,soft}, removed:{hard,soft} }
-```
+## 让 DSH 直接分析视频
 
-词表分三块：
+说「分析这个视频，给我结论、两三条依据，以及什么情况下结论不成立」，或「总结这个 UP 主最新一期」。智能体使用 `bili_analyze`，一次传视频链接/BV，或传 UP 主 mid 选择最新可见投稿。它在插件内收集证据，由当前会话作答，不调用另一套模型。查看逐字稿仍用 `bili_subtitle`。
 
-| 块 | 是什么 | 能做什么 |
-| --- | --- | --- |
-| 内置词 | 插件自带的硬噪音/口头禅 | 只能「屏蔽」（以后不再丢它），可以随时恢复 |
-| 我的词 | 主人自己加的 | 增/改/删；按**包含**匹配（加了「忠诚」，「忠诚！」「忠诚啊」都会丢） |
-| 已屏蔽 | 被屏蔽掉的内置词 | 点一下恢复 |
+- **完整总结**：用 `mode=full`，连续处理转写窗口；遇到错误或达到单轮预算，返回已读区间与 `next`，续读时复用已有转写。不把阶段性材料称为全片结论。
+- **无字幕长片的转写速度**：完整分析先取得首段，再把后续连续、未缓存的 60 秒片段每批最多 3 段交给同一个 whisper-cli 进程；明显字幕缺口的完整补读也适用。每段保留独立输入、时间戳和缓存，命中缓存或遇到不连续时间点就拆批。快速概览、手动逐段阅读不等待凑批。模型、语言检测和解码参数不变。
+- **先看大意**：默认 `quick`。有字幕、短片或缓存充足时直接读全；长视频首次读取只抽取少数区间，包含尾段。答复需要标明抽样，而不是把开头或结尾当作全片。
+- **问具体问题**：传原问题，优先保留与问题词语匹配的片段及其前后文，同时兼顾结尾、转折和限定条件。它是关键词选段，不保证理解同义改写或找到所有反例。输出标明是否节选，每条依据带可回看的视频时间点。
+- **需要看图才取图**：取材结果只提供视觉线索，由当前会话判断是否调用已启用的关键帧工具。默认答复先给结论，再给来源并区分作者观点和分析判断；不把弹幕、站内摘要或未查看的画面当成第一手证据。
 
-- 两档：`hard`＝任何过滤档都丢；`soft`＝只有严格档丢。
-- 内置词仍是**精确**匹配，避免「好」这种短词误伤一片；我的词才按包含匹配。
-- 判定顺序是「硬档自定义 → 硬档内置 → 软档自定义 → 软档内置」：硬档压过软档，一条本该在严格档丢的噪音不会因为被加进软档而变成只在严格档丢。
-- 存在本机 `data/danmaku-words.json`，`data/` 已 gitignore，不入库；删掉文件就回到内置默认。
+**如何理解证据与缺口**：
 
-命令行也能改：
+- 读完整个字幕文件不等于核对完整段音频。分析结果分别报告字幕时间区间、已检查区间、尚未核实的明显缺口。快速模式不为字幕缺口额外转写；完整模式在长缺口（≥15 秒）或累计无字幕超过时长 35% 时，按需检查相交的一分钟音频窗口、复用本机转写，只补缺口里的口播。预算用尽或取流失败则报告部分结果；短暂句间停顿不默认触发转写。`track-read` 表示轨道读完、没有待补的大缺口，不表示每秒都有字幕。
+- 每条引用有命中句 `quote`、该句起点和链接，另附前后文与段落起点 `contextStart`。精度取决于字幕/转写分句时间戳，不是逐词强制对齐。选段先为结尾及带限定词的反例留位置，不保证发现所有反例。
+- 专名出现疑似异写、数字或操作位置影响结论，且附近有标题、招牌、表格等线索时，才建议核图。优先复用附近缓存；提示是待核实线索，不是 OCR 结果或自动正名。看不清就标未核实，截图开关、每次及累计配额不变。
 
-```powershell
-node D:\aboutAI\dsh-bilibili\bili.mjs words list
-node D:\aboutAI\dsh-bilibili\bili.mjs words add 忠诚 --tier hard
-node D:\aboutAI\dsh-bilibili\bili.mjs words remove 忠诚 --tier hard
-node D:\aboutAI\dsh-bilibili\bili.mjs words edit 旧词 新词 --tier soft
-node D:\aboutAI\dsh-bilibili\bili.mjs words reset
-```
+**取材耗时对照**（同机各一次，完整正文覆盖，均不计 DSH 写答案的时间）：
 
-agent 也有工具 `bili_danmaku_words`（action: list/add/remove/edit/reset）。
+| 视频 | 旧逐页 CLI 调用 | 新分析 CLI 调用 |
+|---|---:|---:|
+| 二维码科普，1:30，站内 AI 字幕 | 1 次 / 0.449 秒 | 1 次 / 0.363 秒 |
+| 《睡前消息》，34:07，无字幕，已缓存转写 | 35 次 / 6.277 秒 | 1 次 / 0.180 秒 |
 
-侧边栏面板改完立刻生效，不用重启 DSH（前端 bundle 按请求读盘）。
-但 `plugin/index.js`（工具注册）、`plugin/lib/api.js`（路由）这类宿主侧模块是启动时加载的，改完要重启 DSH 才生效。
+长视频在准备上述热缓存时，完整取材用时 195.384 秒；当时已有部分缓存，不能当作纯冷启动跑分。短视频原本就只需一次调用，单次网络波动不代表稳定提速。
 
+## 阅读进度、链接和复用
 
-## 命令行
+- 视频入口接受 BV/av、B站长链接和 b23.tv 视频短链；分享跟踪参数会丢弃，`t=54` 从第 54 秒附近读，非第一分 P 明确报错，不会悄悄读错视频。短链只向 b23.tv 请求一次，不携带账号 Cookie，且只接受指向 B站视频的跳转。
+- 「读视频」先读一页，「连续读完」逐段追加，可在本段结束时停止；中断时保留已有内容。智能体快速概览应注明已读区间，完整分析按 `progress.next` 续读到末页。`whole` 只描述本页是否覆盖完整正文：单独读到末页不等于已经读过前面。`clues` 只有线索，不算读到了口播。
+- 成功的机器转写文本存于 `data/transcripts/`；同一视频 CID、片段、模型和引擎指纹匹配才复用。指纹包含文件路径、大小、修改时间；不是内容哈希。面板可查看段数和磁盘用量，单独清空转写文本，不删截图、登录态或模型。
+- 阅读结果中的 `hints` 是本页口播提到图或按钮的候选秒数；关键帧开启时，`cachedFrameTimes` 列出同区间已有截图。两者都不是“已看过”的证据。总结应分开交代文字覆盖和实际核对过的画面时间点。
 
-```powershell
-node D:\aboutAI\dsh-bilibili\bili.mjs login      # 扫码登录（本地 8777 页面，过期自动换码）
-node D:\aboutAI\dsh-bilibili\bili.mjs me
-node D:\aboutAI\dsh-bilibili\bili.mjs feed --n 10
-node D:\aboutAI\dsh-bilibili\bili.mjs search 影之刃零 --n 10
-node D:\aboutAI\dsh-bilibili\bili.mjs info BV1xx411c7mD
-```
+## 按需看关键帧（默认关闭）
 
-在 DSH 的 pwsh 里跑必须先 `$env:NO_PROXY='*'`，否则请求会走系统代理失败。
+在 DSH 的 **B站面板 → 允许按需读取关键帧** 打开。开关只由用户在面板修改；关闭时不会扫描、截图或通过本工具返回缓存。打开不等于每次总结都截屏，普通阅读仍走字幕或本机转写。
 
-## 安装插件
+- **想看图讲了什么**：问「帮我找这一段展示的架构图」。智能体用 `bili_frames({bvid, start: 120})`，在 02:00 起最多 90 秒内低分辨率采样，找出持续稳定、非纯色且互不相似的候选画面，再提取可读的 JPEG。稳定只是筛选条件，不保证一定是图；快速闪过的图可能漏掉。
+- **口播说“点这里”**：根据口播时间使用 `bili_frames({bvid, times: [42, 45]})` 看操作前后，不要求画面静止。请结合实际图片解释，不用弹幕或语音猜按钮位置。
+- **硬限制**：每次最多 3 张、每个 BV 持久缓存最多 8 张（自动分析最多用 6 张，另 2 张留给用户指定位置追问），只支持第一分 P；相同秒数复用，达到上限只读已有图。返回时间戳、已用配额及可复用时间点；不会把整条视频逐帧传给会话。同一起点的稳定段扫描结果（包括没找到图）会缓存；每 BV 累计最多解码扫描 360 秒，直接按时间点取图不占扫描秒数。访谈不例行取图，图解从相关口播附近找，操作演示优先核对操作前后画面。
+- **隐私**：截图保存在项目的 `data/frames/<BV>/`，不进 Git。如果当前会话支持视觉，选中的图片作为附件交给该会话，使用云模型时可能离开本机；没有视觉能力时返回本地图片路径而不代作图像解读。关闭开关不撤回已发送的图片。用户要看图时，智能体应把选中的 `evidence.markdown` 直接放入最终答复正文；不要只列落盘目录或把图片语法放在代码块中。正文预览依赖当前 DSH 客户端能读取本机文件。
 
-**不要手改 profile 的 `package.json`，不要往 `node_modules` 里建 junction，也不要在 DSH 运行时跑 `pnpm install`。**
-2026-11-07 我就是这么干的：pnpm 先清空 `node_modules`，文件被运行中的 DSH 占着删不掉，清到一半失败，好几个 bundle 变成「未安装」，DSH 下次启动直接组装不起来。
+示例：[二维码科普视频 00:54](https://www.bilibili.com/video/BV1VKbN61EME/?t=54) 的稳定段包含定位方块的横截线以及 **1:1:3:1:1** 黑白宽度比。这里用画面能核对语音识别容易写错的数字。
 
-正确做法：走插件市场的本地安装入口，和 dsh-memory-plugin 一样用 `link:` 挂进 profile，并且**在 DSH 停止时**安装，装完再启动。装好后左侧边栏会多一枚「B站」图标。
+## 故障排查与升级
 
-## 只读边界
+| 症状 | 先检查 |
+|---|---|
+| 没有面板或工具 / 找不到 bili.mjs | 本地包选的是 plugin 目录吗？根目录还在吗？检查 scriptPath、profile 是否启用，重启宿主并新开会话。 |
+| 有字幕能读，无字幕只有线索 | 核实 FFmpeg 可在启动 DSH 的环境执行，模型和 whisper-cli 的路径正确。先用上文的 `--source asr` 命令验证；不能把弹幕当作逐字稿。 |
+| 未登录、限流或没有音视频权限 | 先运行 me；由用户本人完成登录。只读取当前账号本就能访问的内容。 |
+| 截图未出现 / 已到配额 | 检查面板开关、每 BV 预算和会话视觉能力；优先复用已缓存的秒数。模型附件不是正文展示，回答需插入图片引用。 |
 
-- 工具与侧边栏接口暴露的读取命令：`search / info / comments / feed / dynamic / history / hot / rank / up / me / article / subtitle / danmaku / chapters`；
-- 唯一的写入口是本机的弹幕过滤词表（`/dsh-bilibili/api/words` 与 `words` 命令），只改本机文件，不碰 B 站账号；
-- 参数只接受字符串数组，逐项做字符白名单校验，防命令注入；
-- 接口只信任回环/同源请求，挡掉跨站调用；
-- 登录 cookie 只存在本机 `data/cookies.json`，不进仓库、不上报。
+升级已有安装：退出 DSH，用新版本替换程序文件或切换 Git 标签（有本地修改先备份）；保留自己的 data 目录，核对 scriptPath，再重启并新开会话。不要用旧版本 data 覆盖新机器上的账号。发布包不含登录信息、模型、转写文本、截图或足迹。
 
-## 许可
+## 开发验证
 
-MIT
+~~~powershell
+node test/analysis.test.mjs
+node test/batch-asr.test.mjs
+foreach ($t in Get-ChildItem test/*.test.mjs) { node $t.FullName; if ($LASTEXITCODE) { throw $t.Name } }
+~~~
+
+大部分用例离线；tool.test.mjs 包含真实 B 站搜索并记录本机足迹，运行完整套件需要网络。入口：bili.mjs 是 CLI，analysis.mjs 做取材，plugin/index.js 注册工具，plugin/client.js 提供面板。历史探查与交接记录不是当前安装指南。

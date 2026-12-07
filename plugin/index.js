@@ -1,3 +1,5 @@
+import {analyzeTool} from './lib/analyze-tool.js'
+import {decodePage,expandVideoRef} from './lib/reading.js'
 /**
  * dsh-bilibili —— 让 agent 自己逛 B 站（只读）。
  *
@@ -7,6 +9,8 @@
  *   - 只读：本插件不注册任何写操作工具（不点赞/不投币/不收藏/不转发/不留言/不发弹幕）。
  *   - 登录态：由 `bili.mjs login` 扫码写入 data/cookies.json，插件只复用，不碰凭证。
  */
+import {frameTool} from './lib/frame-tool.js'
+import { asrConfig } from './lib/asr-config.js'
 import { spawn } from 'node:child_process'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -18,13 +22,11 @@ export const name = 'dsh-bilibili'
 export const inject = ['tools']
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const DEFAULT_SCRIPT = process.platform === 'win32'
-  ? 'D:\\aboutAI\\dsh-bilibili\\bili.mjs'
-  : resolve(HERE, '..', 'bili.mjs')
+const DEFAULT_SCRIPT = resolve(HERE, '..', 'bili.mjs')
 
 // bili.mjs 认得的模式/来源；不认识的就不往下传，脚本会直接报错。
 const SUBTITLE_MODES = new Set(['auto', 'transcript', 'summary', 'both'])
-const SUBTITLE_SOURCES = new Set(['auto', 'subtitle', 'conclusion', 'danmaku', 'chapters'])
+const SUBTITLE_SOURCES = new Set(['auto', 'asr', 'subtitle', 'conclusion', 'danmaku', 'chapters'])
 /** 弹幕过滤档位：auto(默认, 丢掉哈哈/问号/666 这类没信息量的) | strict(更狠) | off(原始全给) */
 const DANMAKU_FILTERS = new Set(['auto', 'strict', 'off'])
 
@@ -160,21 +162,24 @@ const READONLY_TOOLS = [
   },
   {
     name: 'bili_subtitle',
-    description: 'Read a video\'s content by BV id, timestamped. It degrades in order: subtitle track → AI summary → danmaku → chapters. Danmaku is viewer comments, not the video\'s spoken content, so never present it as what the speaker said; it is noise-filtered by default (filter: auto/strict/off). Useful to answer "这个视频里讲了什么/怎么拿到 X". Read-only.',
+    description: '逐段阅读或核对原文用此工具；分析总结优先 bili_analyze。优先校验字幕，没有字幕时用已配置的本机语音识别试读60秒，再降级为站内线索。快速概览须报告仅已读范围；完整分析必须跟随 progress.next 读完并合并所有覆盖段。last-page 仅指末页，不证明前文已读。clues 不算口播。引用画面只列实际看过的秒数。progress.hints 用于定位图解/操作，不要为访谈例行截屏。遇到“这里/如下图”、架构图或演示步骤时按需调 bili_frames 核对；普通摘要不要例行取图。区分机器转写、AI 摘要、观众弹幕，不能将线索当作原话。',
     parameters: {
       type: 'object',
       properties: {
         bvid: { type: 'string', description: 'BV id or a full bilibili video URL.' },
         chars: { type: 'number', description: 'Max characters returned (500-20000, default 8000).' },
-        mode: { type: 'string', description: 'auto (default) | transcript (只只要真转写,没有就说没有) | summary (只要AI总结) | both (转写+总结+大纲)' },
-        source: { type: 'string', description: '强制来源: auto (default) | subtitle | conclusion | danmaku | chapters' },
+        mode: { type: 'string', description: 'auto (default) | transcript (字幕或本机转写，不返回观众线索) | summary (只要AI总结) | both (转写+总结+大纲)' },
+        source: { type: 'string', description: 'auto | subtitle | asr（本机） | conclusion | danmaku | chapters' },
+        start: {type:'integer', minimum:0, description:'source=asr 的起点秒数；首段为 0'},
+        offset: {type:'integer', minimum:0, description:'source=subtitle 的字符游标，照抄续读提示'},
         filter: { type: 'string', description: '弹幕过滤档位: auto (default, 丢掉哈哈/问号/666 这类垃圾弹幕) | strict (连"好家伙/离谱"这类口头禅也丢) | off (原始全给)' },
       },
       required: ['bvid'],
     },
-    build: (args) => {
-      const out = ['subtitle', normalizeBvid(args.bvid), '--chars', String(clampInt(args.chars, 500, 20000, 8000))]
+    build: async (args) => {
+      const ref=await expandVideoRef(args.bvid);const out = ['subtitle', ref.id, '--format','page', ...(ref.time && args.start===undefined?['--start',String(ref.time)]:[]), '--chars', String(clampInt(args.chars, 500, 20000, 8000))]
       // 模式/来源只在认得的取值里才往下传，别人的乱值会让脚本直接报错。
+      for (const key of ['start','offset']) if (Number.isSafeInteger(args[key]) && args[key]>=0) out.push('--'+key,String(args[key]))
       if (SUBTITLE_MODES.has(String(args.mode))) out.push('--mode', String(args.mode))
       if (SUBTITLE_SOURCES.has(String(args.source))) out.push('--source', String(args.source))
       if (DANMAKU_FILTERS.has(String(args.filter))) out.push('--filter', String(args.filter))
@@ -258,7 +263,7 @@ export async function apply(ctx, config = {}) {
   const timeoutMs = clampInt(config?.timeoutMs, 5000, 120000, 45000)
   log('info', `B站只读工具就绪，脚本 ${script}`)
 
-  const disposers = []
+  const disposers = [ctx.tools.register(frameTool(ctx,script,runScript)),ctx.tools.register(analyzeTool(ctx,script,runScript))]
   for (const def of READONLY_TOOLS) {
     const wrapped = {
       name: def.name,
@@ -267,22 +272,22 @@ export async function apply(ctx, config = {}) {
       output: {
         schema: {
           type: 'object',
-          properties: { text: { type: 'string' } },
+          properties: { text: { type: 'string' }, ...(def.name==='bili_subtitle'?{progress:{type:'object',additionalProperties:true}}:{}) },
           required: ['text'],
         },
         render(_args, value) {
-          return [{ type: 'text', text: String(value?.text ?? '') }]
+          return [{ type: 'text', text: String(value?.text ?? '')+(value.progress?'\n阅读记录：'+JSON.stringify(value.progress):'') }]
         },
       },
       async execute(args) {
         const startedAt = Date.now()
-        const planned = def.build(args ?? {})
+        const planned = await def.build(args ?? {})
         // 有些命令需要串两次（例如"详情 + 热评"）。
         const steps = Array.isArray(planned[0]) ? planned : [planned]
         const parts = []
         let failed = ''
         for (const step of steps) {
-          const result = await runScript(script, step, timeoutMs)
+          const result = await runScript(script, step, step[0] === 'subtitle' && asrConfig(dirname(script)) ? Math.max(timeoutMs,200000) : timeoutMs)
           const body = (result.out || '').trim()
           if (body !== '') parts.push(body)
           if (result.code !== 0) {
@@ -294,10 +299,11 @@ export async function apply(ctx, config = {}) {
         const text = parts.join('\n\n').trim()
         // 记一笔足迹：让主人能看见「我都看了些什么」（只写本机日志，不碰 B 站）。
         try {
-          appendActivity(script, buildRecord(def.name, args ?? {}, text, Date.now() - startedAt, failed === '', failed))
+          appendActivity(script, buildRecord(def.name, args ?? {}, decodePage(text).text, Date.now() - startedAt, failed === '', failed))
         } catch (error) {
           log('warn', `记足迹失败：${messageOf(error)}`)
         }
+        if(def.name==='bili_subtitle')return decodePage(text);
         return { text: text === '' ? '没有取得内容（可能是未登录或接口限流）。' : text }
       },
     }
@@ -350,11 +356,12 @@ export async function apply(ctx, config = {}) {
 }
 
 /** 跑一次 bili.mjs；宿主是 Electron 时用 ELECTRON_RUN_AS_NODE 复用同一个可执行文件。 */
-function runScript(script, argv, timeoutMs) {
+function runScript(script, argv, timeoutMs, signal) {
   return new Promise((resolve) => {
     let child
     try {
       child = spawn(process.execPath, [script, ...argv], {
+        signal,
         cwd: dirname(script),
         windowsHide: true,
         env: {

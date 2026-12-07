@@ -178,7 +178,7 @@ export function createResolver(options) {
       bvid: d.bvid || bvid,
       cid: d.cid,
       aid: d.aid,
-      duration: d.duration || 0,
+      duration: d.pages?.find((p) => p.cid === d.cid)?.duration || d.duration || 0,
       owner: (d.owner && d.owner.name) || '',
       mid: d.owner && d.owner.mid,
       desc: d.desc || '',
@@ -354,23 +354,35 @@ export function createResolver(options) {
     let dm = null;
     let ch = null;
 
+    async function localSpeech() {
+      if (!opts.transcribe) { base.asrNote = '未配置本机转写：请设置 BILI_ASR_MODEL（本地 whisper.cpp 模型），并准备 whisper-cli 和 ffmpeg。'; return null; }
+      try { return await opts.transcribe(meta, o.start ?? 0); }
+      catch (e) { base.asrNote = '本机转写未完成：' + e.message; return null; }
+    }
+    const speech = async () => {
+      let track;
+      try { track = await trySubtitle(meta, maxTries, o.onProgress); }
+      catch { base.trackNote = '字幕轨读取失败，未使用未经校验的字幕。'; }
+      return track || await localSpeech();
+    };
     if (source !== 'auto') {
       // 显式指定来源：只走这一条路，不做降级。
       if (source === 'subtitle') sub = await trySubtitle(meta, maxTries, o.onProgress);
+      else if (source === 'asr') sub = await localSpeech();
       else if (source === 'conclusion') con = await tryConclusion(meta);
       else if (source === 'danmaku') dm = await tryDanmaku(meta, maxSeg, filter, words);
       else if (source === 'chapters') ch = await tryChapters(meta);
       if (con && mode === 'transcript') { con.summary = ''; con.outline = []; }
     } else if (mode === 'transcript') {
-      sub = await trySubtitle(meta, maxTries, o.onProgress);
+      sub = await speech();
     } else if (mode === 'summary') {
       con = await tryConclusion(meta);
     } else if (mode === 'both') {
       con = await tryConclusion(meta);
-      sub = await trySubtitle(meta, maxTries, o.onProgress);
+      sub = await speech();
     } else {
       // auto：字幕轨 → AI 总结 → 弹幕 → 章节。
-      sub = await trySubtitle(meta, maxTries, o.onProgress);
+      sub = await speech();
       if (!sub) {
         con = await tryConclusion(meta);
         if (!con) {
