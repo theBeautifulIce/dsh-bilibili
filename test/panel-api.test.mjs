@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 import http from 'node:http'
 import vm from 'node:vm'
 
-import { mountApi } from '../plugin/lib/api.js'
+import { mountApi, panelAccess } from '../plugin/lib/api.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..')
@@ -37,7 +37,20 @@ const fakeWebServer = {
     return () => { route = null }
   },
 }
-mountApi(fakeWebServer, { script: SCRIPT, timeoutMs: 20000, log: () => {} })
+const stop = new AbortController()
+const owner = { principal: { kind: 'owner' }, signal: stop.signal }
+const request = { headers: { host: 'localhost' } }
+const modern = { admit() {}, requestRejection() { throw Error('unexpected legacy admission') } }
+check('新版接受已认证的本机用户', panelAccess(modern, request, owner) === undefined)
+check('新版缺失身份不降级', panelAccess(modern, request) === 401)
+check('新版拒绝非所有者', panelAccess(modern, request, { ...owner, principal: { kind: 'other' } }) === 403)
+check('旧桌面双参数路由使用宿主认证结果', panelAccess({ ...modern, admit: () => ({ peer: owner }) }, request) === undefined)
+check('拒绝时不改走旧鉴权', panelAccess({ ...modern, admit: () => ({ rejection: 403 }) }, request) === 403)
+stop.abort()
+check('身份已失效后拒绝操作', panelAccess(modern, request, owner) === 401)
+check('未连接宿主的请求不会操作本地文件', panelAccess(undefined, request) === 401)
+check('旧版保留拒绝结果', panelAccess({ requestRejection: () => 403 }, request) === 403)
+mountApi(fakeWebServer, { connection: { requestRejection: () => undefined }, script: SCRIPT, timeoutMs: 20000, log: () => {} })
 
 const server = http.createServer((req, res) => {
   if (route && String(req.url ?? '').startsWith(route.path)) {

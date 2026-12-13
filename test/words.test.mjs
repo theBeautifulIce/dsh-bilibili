@@ -189,7 +189,7 @@ console.log('接口：')
   }
 
   try {
-    mountApi(fakeServer, { script, timeoutMs: 5000, log: () => {} })
+    mountApi(fakeServer, { connection: { requestRejection: () => undefined }, script, timeoutMs: 5000, log: () => {} })
     check('注册到 prefix 路由', registered?.kind === 'prefix' && registered?.path === '/dsh-bilibili/api', JSON.stringify(registered?.path))
     check('白名单里有 words 命令', ALLOWED.has('words'), JSON.stringify([...ALLOWED]))
     check('白名单里仍有只读命令', ALLOWED.has('danmaku') && ALLOWED.has('subtitle') && ALLOWED.has('chapters'))
@@ -272,7 +272,7 @@ console.log('词表命令走 /api 通道：')
 
   try {
     // 用真脚本，只跑只读的 words list（不写任何文件）。
-    mountApi(fakeServer, { script: join(REPO, 'bili.mjs'), timeoutMs: 20000, log: () => {} })
+    mountApi(fakeServer, { connection: { requestRejection: () => undefined }, script: join(REPO, 'bili.mjs'), timeoutMs: 20000, log: () => {} })
     const reply = await call('POST', '/dsh-bilibili/api', { 'content-type': 'application/json' }, JSON.stringify({ args: ['words', 'list'] }))
     check('words list 经 /api 通道 200', reply.status === 200, String(reply.status))
     const payload = JSON.parse(reply.body)

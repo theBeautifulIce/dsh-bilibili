@@ -31,42 +31,60 @@ export const ALLOWED = new Set(['search', 'info', 'comments', 'feed', 'dynamic',
 const MAX_ARGS = 10
 const ARG_PATTERN = /^[\w\u4e00-\u9fa5 ./:-]{1,120}$/u
 
+// DSH 0.3 admits a live peer on required routes. Only DSH 0.2 uses
+// requestRejection. Never retry a rejected 0.3 request through the old API.
+export function panelAccess(connection, req, peer) {
+  if (req.aborted || req.socket?.destroyed) return 401
+  if (!isTrustedRequest(req)) return 403
+  if (typeof connection?.admit === 'function') {
+    // 0.3 passes its admitted Peer to the route. 0.2.2 exposes the same
+    // admission result on the connection, with a two-argument route handler.
+    const result = peer === undefined ? connection.admit(req) : { peer }
+    if (result?.rejection !== undefined) return result.rejection === 403 ? 403 : 401
+    if (result?.peer?.signal?.aborted !== false) return 401
+    return result.peer.principal?.kind === 'owner' ? undefined : 403
+  }
+  return typeof connection?.requestRejection === 'function' ? connection.requestRejection(req) : 401
+}
+
 export function mountApi(webServer, options = {}) {
-  const script = options.script
+  const { script, connection } = options
   const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 45000
   const log = typeof options.log === 'function' ? options.log : () => {}
   return webServer.register({
     kind: 'prefix',
     path: API_PATH,
-    handler: (req, res) => {
-      const url = String(req?.url ?? '')
-      if(url.split('?')[0]===API_PATH+'/transcripts'){
-        (async()=>{if(!isTrustedRequest(req))return sendJson(res,403,{ok:false});const root=dirname(script);
-          if(req.method==='GET')return sendJson(res,200,{ok:true,value:cacheStats(root)});
-          if(req.method==='POST' && /^application\/json(?:;|$)/i.test(req.headers['content-type']||'') && (await readJsonBody(req))?.action==='clear')return sendJson(res,200,{ok:true,value:clearSpeech(root)});
-          sendJson(res,400,{ok:false})})().catch(()=>sendJson(res,500,{ok:false}));return
+    auth: 'required',
+    async handler(req, res, peer) {
+      const check = () => panelAccess(connection, req, peer)
+      const deny = code => sendJson(res, code === 403 ? 403 : 401,
+        { ok: false, error: { code: 'access_denied', message: '请从本机 DSH 已登录的 B 站面板操作。' } })
+      try {
+        const initial = check()
+        if (initial !== undefined) return deny(initial)
+        const path = String(req.url ?? '').split('?')[0]
+        const body = req.method === 'POST' ? await readJsonBody(req) : undefined
+        if (req.method === 'POST') {
+          const current = check()
+          if (current !== undefined) return deny(current)
+        }
+        if (path === API_PATH + '/transcripts') {
+          const root = dirname(script)
+          if (req.method === 'GET') return sendJson(res, 200, { ok: true, value: cacheStats(root) })
+          if (req.method === 'POST' && /^application\/json(?:;|$)/i.test(req.headers['content-type'] || '') && body?.action === 'clear') {
+            return sendJson(res, 200, { ok: true, value: clearSpeech(root) })
+          }
+          return sendJson(res, 400, { ok: false })
+        }
+        if (path === API_PATH + '/frame-settings') return await handleFrameSettings(req, res, dirname(script), body)
+        if (path === WORDS_PATH) return await handleWords(req, res, script, log, body)
+        if (path === ACTIVITY_PATH) return await handleActivity(req, res, script, log)
+        if (path === API_PATH) return await handle(req, res, script, timeoutMs, log, body)
+        return sendJson(res, 404, { ok: false })
+      } catch (error) {
+        log('warn', '侧边栏接口异常：' + message(error))
+        sendJson(res, 500, { ok: false, error: { code: 'internal', message: 'B 站面板请求未完成。' } })
       }
-      if (url.split('?')[0] === API_PATH+'/frame-settings') {
-        handleFrameSettings(req,res,dirname(script)).catch(()=>sendJson(res,500,{ok:false,error:{message:'关键帧设置读写失败'}}));return
-      }
-      if (url.includes('/words')) {
-        handleWords(req, res, script, log).catch((error) => {
-          log('warn', `词表接口异常：${message(error)}`)
-          sendJson(res, 500, { ok: false, error: { code: 'internal', message: message(error) } })
-        })
-        return
-      }
-      if (url.includes('/activity')) {
-        handleActivity(req, res, script, log).catch((error) => {
-          log('warn', `足迹接口异常：${message(error)}`)
-          sendJson(res, 500, { ok: false, error: { code: 'internal', message: message(error) } })
-        })
-        return
-      }
-      handle(req, res, script, timeoutMs, log).catch((error) => {
-        log('warn', `侧边栏接口异常：${message(error)}`)
-        sendJson(res, 500, { ok: false, error: { code: 'internal', message: message(error) } })
-      })
     },
   })
 }
@@ -89,7 +107,7 @@ async function handleActivity(req, res, script, log) {
 }
 
 /** 弹幕过滤词表：GET 读，POST 改。只碰本机 data/danmaku-words.json，不碰 B 站。 */
-async function handleWords(req, res, script, log) {
+async function handleWords(req, res, script, log, body) {
   if (!isTrustedRequest(req)) {
     sendJson(res, 403, { ok: false, error: { code: 'forbidden', message: '请求来源不受信任' } })
     return
@@ -106,18 +124,17 @@ async function handleWords(req, res, script, log) {
     res.end()
     return
   }
-  const body = await readJsonBody(req)
   const result = updateWords(script, body)
   if (result.ok === true) log('info', `api words ${String(body?.action ?? '')} ${result.value?.message ?? ''}`)
   sendJson(res, result.ok === true ? 200 : 400, result)
 }
 
-async function handleFrameSettings(req,res,root){
+async function handleFrameSettings(req,res,root,body){
   if(!isTrustedRequest(req))return sendJson(res,403,{ok:false,error:{message:'请求来源不受信任'}})
   if(req.method==='GET')return sendJson(res,200,{ok:true,value:{enabled:framesEnabled(root)}})
   if(req.method!=='POST')return sendJson(res,405,{ok:false,error:{message:'仅支持 GET / POST'}})
   if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return sendJson(res,415,{ok:false,error:{message:'需要 JSON'}})
-  const body=await readJsonBody(req);if(typeof body?.enabled!=='boolean')return sendJson(res,400,{ok:false,error:{message:'需要布尔值 enabled'}})
+  if(typeof body?.enabled!=='boolean')return sendJson(res,400,{ok:false,error:{message:'需要布尔值 enabled'}})
   sendJson(res,200,{ok:true,value:setFrames(root,body.enabled)})
 }
 
@@ -133,7 +150,7 @@ function clampLimit(url) {
   return Math.min(200, Math.floor(n))
 }
 
-async function handle(req, res, script, timeoutMs, log) {
+async function handle(req, res, script, timeoutMs, log, body) {
   if (!isTrustedRequest(req)) {
     sendJson(res, 403, { ok: false, error: { code: 'forbidden', message: '请求来源不受信任' } })
     return
@@ -143,7 +160,6 @@ async function handle(req, res, script, timeoutMs, log) {
     res.end()
     return
   }
-  const body = await readJsonBody(req)
   const args = Array.isArray(body?.args) ? body.args.map((item) => String(item)) : []
   if (args.length === 0 || !ALLOWED.has(args[0])) {
     sendJson(res, 400, { ok: false, error: { code: 'bad_command', message: `不支持的命令：${args[0] ?? '(空)'}` } })

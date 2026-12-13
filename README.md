@@ -2,13 +2,15 @@
 
 让 DeepSeek Harness（DSH）回答「这期讲了什么、依据在哪里、哪些地方需要看图」。插件读取 B 站，**不点赞、不收藏、不投币、不评论**。转写在本机执行，最后的分析由当前会话模型完成。关键帧默认关闭。
 
-## 安装 v0.5.0（人和智能体都从这里开始）
+## 安装 v0.5.1（人和智能体都从这里开始）
+
+DSH Desktop 0.2.2-rc.5 和 0.3.0-rc.1 共用此版本。升级时退出 DSH，把新版程序文件更新到原目录，保留整个 `data/` 文件夹。使用本地链接时原路径不变即可继续使用原来的登录状态和转写模型。
 
 1. **准备环境。** 需要可加载本地插件的 DSH 桌面端，以及能运行 CLI 的 Node.js（本版在 Windows / Node 26 验收）。基础字幕和浏览不依赖 Python、FFmpeg 或语音模型。安装位置需要可写，并能访问 B 站。
-2. **拿完整项目，不要只复制插件子目录。** 下载 [Release 的完整 ZIP](https://github.com/theBeautifulIce/dsh-bilibili/releases/download/v0.5.0/dsh-bilibili-v0.5.0.zip) 解压到长期保留的目录，或执行：
+2. **拿完整项目，不要只复制插件子目录。** 下载 [Release 的完整 ZIP](https://github.com/theBeautifulIce/dsh-bilibili/releases/download/v0.5.1/dsh-bilibili-v0.5.1.zip) 解压到长期保留的目录，或执行：
 
 ~~~powershell
-git clone --branch v0.5.0 https://github.com/theBeautifulIce/dsh-bilibili.git
+git clone --branch v0.5.1 https://github.com/theBeautifulIce/dsh-bilibili.git
 cd dsh-bilibili
 node --version
 node bili.mjs words list

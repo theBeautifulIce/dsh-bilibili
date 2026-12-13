@@ -155,7 +155,7 @@ const fakeServer = {
   },
 }
 try {
-  mountApi(fakeServer, { script: script2, timeoutMs: 5000, log: () => {} })
+  mountApi(fakeServer, { connection: { requestRejection: () => undefined }, script: script2, timeoutMs: 5000, log: () => {} })
   check('注册到 prefix 路由', registered?.kind === 'prefix' && registered?.path === '/dsh-bilibili/api', JSON.stringify(registered?.path))
 
   const reply = await new Promise((resolvePromise) => {

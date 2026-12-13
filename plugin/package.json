@@ -1,6 +1,6 @@
 {
   "name": "dsh-bilibili",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "在 DeepSeek Harness 中只读分析 B 站视频：校验字幕、本机语音转写、带时间点的证据和按需关键帧。",
   "type": "module",
   "main": "index.js",

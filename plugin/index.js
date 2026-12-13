@@ -315,33 +315,18 @@ export async function apply(ctx, config = {}) {
   }
 
   // 侧边栏面板的接口：与工具共用同一个脚本＋同一份只读白名单。
-  const attachApi = () => {
-    let webServer
-    try {
-      webServer = ctx.get('webServer')
-    } catch (error) {
-      log('warn', `取不到 webServer：${messageOf(error)}`)
-      return
-    }
-    if (webServer === undefined || webServer === null || typeof webServer.register !== 'function') {
-      log('info', '当前 profile 没有 webServer，侧边栏面板不可用（工具仍然可用）')
-      return
-    }
-    try {
-      const dispose = mountApi(webServer, { script, timeoutMs, log })
-      if (typeof dispose === 'function') disposers.push(dispose)
-      log('info', `侧边栏接口就绪 ${API_PATH}`)
-    } catch (error) {
-      log('warn', `侧边栏接口注册失败：${messageOf(error)}`)
-    }
-  }
-  try {
-    attachApi()
-    if (typeof ctx.inject === 'function') {
-      ctx.inject(['webServer'], () => attachApi())
-    }
-  } catch (error) {
-    log('warn', `挂载侧边栏接口失败：${messageOf(error)}`)
+  // One route per active web server. The injected lifetime also releases
+  // the registration when the host replaces its connection service.
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['webServer', 'connection'], ready => {
+      ready.effect(() => {
+        const dispose = mountApi(ready.get('webServer'), {
+          connection: ready.get('connection'), script, timeoutMs, log,
+        })
+        log('info', '侧边栏接口就绪 ' + API_PATH)
+        return dispose
+      }, 'bilibili:panel')
+    })
   }
 
   ctx.effect(() => () => {

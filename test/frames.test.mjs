@@ -15,7 +15,7 @@ await capture(root,other,{start:0},empty);await capture(root,other,{start:0},emp
 const reserve='BV19uW76YE7Z';for(const times of [[1,2,3],[4,5,6],[7,8]])await capture(root,reserve,{purpose:'steps',times},deps);assert.equal((await capture(root,reserve,{purpose:'diagram',start:0},deps)).used,6);assert.equal((await capture(root,reserve,{purpose:'followup',times:[7,8]},deps)).used,8);calls=0;
 for(const times of [[0,3,6],[9,12,15],[18,21,24]])await capture(root,bv,{times},deps);
 assert.equal(calls,8);assert.equal((await capture(root,bv,{times:[0,21,24]},deps)).frames.length,2);assert.equal(calls,8);await assert.rejects(capture(root,bv,{times:[0,1,2,3]},deps),/3/);setFrames(root,false);await assert.rejects(capture(root,bv,{times:[0]},deps),/未启用/);
-  let route;mountApi({register:r=>{route=r}},{script:path.join(root,'bili.mjs')});
+  let route;mountApi({register:r=>{route=r}},{connection:{requestRejection:()=>undefined},script:path.join(root,'bili.mjs')});
   const server=http.createServer(route.handler);await new Promise(done=>server.listen(0,'127.0.0.1',done));
   try{const url='http://127.0.0.1:'+server.address().port+'/dsh-bilibili/api/frame-settings';const post=(body,headers={})=>fetch(url,{method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(body)});
     assert.equal((await (await fetch(url)).json()).value.enabled,false);assert.equal((await post({enabled:true},{origin:'https://other.example'})).status,403);assert.equal((await post({enabled:1})).status,400);assert.equal((await (await post({enabled:true})).json()).value.enabled,true);
